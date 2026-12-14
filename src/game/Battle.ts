@@ -17,6 +17,7 @@ export const DEMO = Object.freeze({
 });
 
 export const TEMP_R1C = Object.freeze({ botDecisionSeconds: 0.75 });
+export const TEMP_R2BAL1 = Object.freeze({ shieldReductionPercent: 15, brokenShieldSpeedBonus: 8 });
 // 30 = Spear range 58 - melee range 28: support can still reach a stopped frontline.
 export const TEMP_R1D = Object.freeze({ supportOffset: 30, nearbyMelee: 96, retreatSpeed: 48, kiteDistance: 52,
   firstHit: { axe: 0.6, hammer: 0.9 }, splash: { damage: 10, radius: 40 } });
@@ -66,10 +67,15 @@ const behaviorOf = (unit: Unit): CombatBehavior => unit.profile?.behavior
   ?? (unit.kind === 'spear' ? presetSupport : unit.kind === 'hammer' ? presetSplash : SINGLE_TARGET);
 const isSupport = (unit: Unit) => behaviorOf(unit).kind === 'support_retreat';
 function applyDamage(target: Unit, damage: number): void {
-  if (target.profile) {
-    const absorbed = Math.min(target.shieldHp ?? 0, damage);
-    target.shieldHp = (target.shieldHp ?? 0) - absorbed;
-    damage -= absorbed;
+  const barrier = target.shieldHp ?? 0;
+  if (target.profile && barrier > 0) {
+    const damagePercent = 100 - TEMP_R2BAL1.shieldReductionPercent;
+    // Only raw damage that fits after rounding up the barrier cost receives mitigation.
+    const covered = Math.min(damage, Math.floor(barrier * 100 / damagePercent));
+    const barrierCost = Math.ceil(covered * damagePercent / 100);
+    target.shieldHp = barrier - barrierCost;
+    damage -= covered;
+    if (target.shieldHp === 0) target.speed = target.profile.speed + TEMP_R2BAL1.brokenShieldSpeedBonus;
   }
   target.hp = Math.max(0, target.hp - damage);
 }
@@ -215,17 +221,20 @@ export class Battle {
         attacks.push({ unit, target, splash, splashDamage: behavior.kind === 'splash' ? behavior.damage : 0 });
       }
     }
+    // Hits are simultaneous. Round once per target so attack IDs cannot change barrier spillover.
+    const damageByTarget = new Map<Unit, number>();
     for (const { unit, target, splash, splashDamage } of attacks) {
-      if (target) applyDamage(target, unit.damage);
+      if (target) damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + unit.damage);
       else if (unit.side === 'friendly') this.enemyHp = Math.max(0, this.enemyHp - unit.damage);
       else this.playerHp = Math.max(0, this.playerHp - unit.damage);
-      for (const other of splash) applyDamage(other, splashDamage);
+      for (const other of splash) damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + splashDamage);
       if (unit.side === 'friendly') {
         this.hits += 1;
         const name = unit.profile?.name ?? TEMP_R1D_UNITS[unit.kind].name;
         this.event = target ? `${name} đánh trúng lính địch!` : `${name} đánh trúng căn cứ địch!`;
       } else this.event = target ? 'Đơn vị ta đang giao chiến.' : 'Căn cứ ta đang bị tấn công!';
     }
+    for (const [target, damage] of damageByTarget) applyDamage(target, damage);
     this.assertBattleInvariant(); // Invalid state must never be resolved in either side's favor.
     if (this.enemyHp <= 0 || this.playerHp <= 0) {
       this.phase = this.enemyHp <= 0 ? 'won' : 'lost';

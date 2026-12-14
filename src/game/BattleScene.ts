@@ -88,7 +88,8 @@ export class BattleScene extends Phaser.Scene {
         }
         const pose = visualPose(unit.profile.weaponId, unit.profile.gripMode, this.battle.elapsed * 1000, frame, false, unit.profile.appearanceId);
         rig.root.setPosition(unit.x, 280 + offset);
-        rig.setPose(unit.profile.weaponId, unit.profile.gripMode, pose, friendly ? 'right' : 'left', unit.shieldHp ?? 0, unit.side, unit.profile.appearanceId);
+        rig.setPose(unit.profile.weaponId, unit.profile.gripMode, pose, friendly ? 'right' : 'left',
+          unit.shieldHp ?? 0, unit.side, unit.profile.appearanceId, unit.profile.build.equipment);
       } else {
       g.lineStyle(2, color).strokeEllipse(unit.x, 282 + offset, 30, 8);
       g.fillStyle(unit.flash > 0 ? 0xffefc6 : color);

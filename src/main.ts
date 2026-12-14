@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Battle, DEMO, UNIT_KINDS, TEMP_R1D_UNITS } from './game/Battle';
+import { Battle, DEMO, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
 import type { Side, UnitKind } from './game/Battle';
 import { BattleScene } from './game/BattleScene';
 import { WorkshopScene } from './game/WorkshopScene';
@@ -56,7 +56,7 @@ function renderEquipmentChoices(): void {
   choices.replaceChildren();
   if (!selectedEquipment) return;
   const control = equipmentControls[selectedEquipment];
-  element('equipment-title').textContent = { weapon: 'Vũ khí chính · 23 mẫu', offhand: 'Tay phụ', armor: 'Giáp · placeholder', accessory: 'Phụ kiện · placeholder' }[selectedEquipment];
+  element('equipment-title').textContent = { weapon: 'Vũ khí chính · 23 mẫu', offhand: 'Tay phụ', armor: 'Giáp', accessory: 'Phụ kiện' }[selectedEquipment];
   const options = [...control.options];
   if (selectedEquipment === 'weapon') options.sort((a, b) => Number(hasWeaponVisual(b.value)) - Number(hasWeaponVisual(a.value)));
   for (const option of options) {
@@ -77,8 +77,10 @@ function renderEquipmentChoices(): void {
     name.textContent = v?.name ?? option.textContent;
     const weapon = ACTIVE_WEAPONS.find(item => item.id === option.value);
     note.textContent = weapon ? `${weapon.damagePhysicalWeapon} DMG gốc · ${weapon.attackInterval}s · ${v ? 'Sprite thật' : 'Chưa có sprite'}`
-      : selectedEquipment === 'offhand' ? (option.value === 'shield' ? '30 HP barrier · hình khối' : 'Không chiếm tay phụ') : 'Nhãn · chưa có sprite';
-    text.append(name, note); button.append(picture, text);
+      : selectedEquipment === 'offhand' ? (option.value === 'shield' ? '30 HP barrier · hình khối' : 'Không chiếm tay phụ') : '';
+    text.append(name);
+    if (note.textContent) text.append(note);
+    button.append(picture, text);
     button.addEventListener('click', () => { control.value = option.value; control.dispatchEvent(new Event('change', { bubbles: true })); });
     choices.append(button);
   }
@@ -156,11 +158,13 @@ function previewBuild(): void {
   const p = compileBuild(draftBuild());
   document.querySelectorAll<HTMLButtonElement>('[data-appearance]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.appearance === p.appearanceId)));
   element('grip-note').textContent = p.gripMode === 'fixed_two_hand' ? 'Vũ khí hai tay cố định · chiếm cả hai tay, không mang Khiên; không cộng thêm 30%.'
-    : p.gripMode === 'two_hand_grip' ? 'Cầm hai tay (+30% damage vũ khí) · không mang Khiên.' : 'Một tay · không có bonus 30%.';
+    : p.gripMode === 'two_hand_grip' ? 'Cầm hai tay (+30% damage vũ khí) · không mang Khiên.'
+      : p.shieldHp ? `Một tay + Khiên · Giảm ${TEMP_R2BAL1.shieldReductionPercent}% phần đòn Khiên đỡ. Tốc khi còn Khiên ${p.speed} · khi vỡ ${p.speed + TEMP_R2BAL1.brokenShieldSpeedBonus}.`
+        : 'Một tay · không có bonus 30%.';
   element('custom-stats').textContent = `Bộ Binh demo · ${equipmentLabel(p)} · ${p.role} · HP thân ${p.hp} / HP Khiên ${p.shieldHp} · Damage mỗi hit ${p.damage} = lõi ${p.damagePhysicalCore} + vũ khí ${p.damagePhysicalWeaponBase} + bonus ${p.weaponBonus} (làm tròn) · Interval ${p.attackInterval}s · Windup ${p.windup}s · Tầm ${p.attackRange} · Tốc ${p.speed} · Giá ${p.cost} Vàng · CD ${p.cooldown}s`;
   element('custom-behavior').textContent = describeCombatBehavior(p.behavior);
   element('visual-behavior').textContent = describeCombatBehavior(p.behavior);
-  element('equipment-summary').textContent = `${equipmentLabel(p)} · HP Khiên ${p.shieldHp}. Giáp/phụ kiện chỉ đổi chỉ số, chưa có lớp hình riêng.`;
+  element('equipment-summary').textContent = `${equipmentLabel(p)} · HP Khiên ${p.shieldHp}`;
   element('visual-stats').innerHTML = [['HP', p.hp], ['Damage', p.damage], ['Speed', p.speed], ['Cost', p.cost], ['CD', `${p.cooldown}s`]]
     .map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join('');
   const mapped = hasWeaponVisual(p.weaponId);

@@ -13,6 +13,7 @@ interface RigReading {
   id: number; weaponId: string; grip: string; facing: string; actorFrame: number; weaponFrame: number;
   hands: number; shield: boolean; anchorError: number; supportError: number; anatomicalSupportError: number;
   appearanceId: string; actorTexture: string;
+  armor: string | null; accessory: string | null;
 }
 
 function build(weapon = 'axe', shield = false): UnitBuild {
@@ -346,7 +347,7 @@ test('R2B custom Hammer windup, uncapped splash, boundary, dead/ally/base exclus
   const splash=custom('axe',true,'enemy');splash.id=201;splash.x=504;splash.speed=0;splash.attackIn=999;
   const battle=arena(hammer,primary,splash);
   for(let i=0;i<91;i++)battle.step(.01);
-  expect([primary.shieldHp,primary.hp,splash.shieldHp,splash.hp]).toEqual([4,60,20,60]);
+  expect([primary.shieldHp,primary.hp,splash.shieldHp,splash.hp]).toEqual([7,60,21,60]);
   battle.units=[hammer];hammer.engaged=false;hammer.attackIn=0;hammer.x=822;
   for(let i=0;i<180;i++)battle.step(.01);
   expect(battle.enemyHp).toBe(214);
@@ -617,7 +618,7 @@ test('R2C multiple custom Hammers keep separate windup/repeat and one splash per
   }
 });
 
-test('R2A barrier: absorbs before body, spills over, stays broken; primary and uncapped R1D AOE are symmetric', () => {
+test('R2BAL1 barrier: mitigates before body, spills over, stays broken; primary and uncapped R1D AOE are symmetric', () => {
   for (const mirror of [false, true]) for (const reverse of [false, true]) {
     const a = legacy('hammer', 'friendly', 100, 466);
     const target = custom('stiletto', true, 'enemy'); target.id = 200; target.x = 494;
@@ -627,11 +628,97 @@ test('R2A barrier: absorbs before body, spills over, stays broken; primary and u
     a.speed = 0; a.engaged = true;
     target.speed = splash.speed = 0; target.attackIn = splash.attackIn = 999;
     const b = arena(...(reverse ? [...refs].reverse() : refs));
-    b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([4,60,20,60]);
-    a.attackIn = 0; b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([0,38,10,60]);
-    a.attackIn = 0; b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([0,12,0,60]);
-    a.attackIn = 0; b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([0,0,0,50]);
+    b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([7,60,21,60]);
+    a.attackIn = 0; b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([0,42,12,60]);
+    a.attackIn = 0; b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([0,16,3,60]);
+    a.attackIn = 0; b.step(.01); expect([target.shieldHp,target.hp,splash.shieldHp,splash.hp]).toEqual([0,0,0,53]);
     expect(target.maxHp).toBe(60); expect(splash.maxHp).toBe(60);
+  }
+});
+
+test('R2BAL1 shield rounding, overflow, one speed bonus, immutable profile and fresh barrier on replay', () => {
+  for (const side of ['friendly', 'enemy'] as const) {
+    const direction = side === 'friendly' ? 1 : -1;
+    const foeSide = side === 'friendly' ? 'enemy' : 'friendly';
+    for (const scenario of [
+      { barrier: 30, hits: [1], hp: 92, left: 29 },
+      { barrier: 30, hits: [6], hp: 92, left: 24 },
+      { barrier: 30, hits: [7], hp: 92, left: 24 },
+      { barrier: 30, hits: [35], hp: 92, left: 0 },
+      { barrier: 30, hits: [36, 1, 1], hp: 89, left: 0 },
+      { barrier: 30, hits: [100], hp: 27, left: 0 },
+      { barrier: 1, hits: [40], hp: 53, left: 0 },
+      { barrier: 1, hits: [100], hp: 0, left: 0 },
+      { barrier: 0, hits: [40], hp: 52, left: 0 },
+    ]) {
+      const withShield = scenario.barrier > 0;
+      const battle = new Battle();
+      expect(battle.setCustomBuild(0, equipped('axe', withShield, 'heavy_armor', 'swift_charm'))).toBe(true);
+      const profile = battle.getCustomProfile(0)!;
+      const snapshot = JSON.stringify(profile);
+      battle.start();
+      expect(battle.summon(side, 0)).toBe(true);
+      battle.cooldowns.enemy.fill(9999);
+      const defender = battle.units[0];
+      expect(defender).toMatchObject({ hp: 92, maxHp: 92, speed: 81, shieldHp: withShield ? 30 : 0 });
+      defender.x = 480;
+      defender.attackIn = 999;
+      defender.shieldHp = scenario.barrier;
+      const attacker = legacy('axe', foeSide, 100, 480 + direction * 28);
+      attacker.engaged = true;
+      battle.units.push(attacker);
+      for (const damage of scenario.hits) {
+        attacker.damage = damage;
+        attacker.attackIn = 0;
+        battle.step(.02);
+      }
+      const speed = withShield && scenario.left === 0 ? 89 : 81;
+      expect(defender).toMatchObject({ hp: scenario.hp, maxHp: 92, speed, shieldHp: scenario.left,
+        damage: withShield ? 26 : 34, attackInterval: 1.2 });
+      expect(defender.profile).toBe(profile);
+      expect(profile.gripMode).toBe(withShield ? 'one_hand' : 'two_hand_grip');
+      expect(Object.isFrozen(profile)).toBe(true);
+      expect(JSON.stringify(profile)).toBe(snapshot);
+      if (defender.hp > 0) {
+        battle.units = [defender];
+        const before = defender.x;
+        battle.step(.02);
+        expect((defender.x - before) * direction).toBeCloseTo(speed * .02, 8);
+        expect(defender.shieldHp).toBe(scenario.left);
+      }
+      battle.start();
+      expect(battle.summon(side, 0)).toBe(true);
+      expect(battle.units[0]).toMatchObject({ hp: 92, shieldHp: withShield ? 30 : 0, speed: 81, profile });
+    }
+  }
+});
+
+test('R2BAL1 simultaneous primary and splash round per target regardless of attacking order or side', () => {
+  for (const mirror of [false, true]) for (const reverse of [false, true]) {
+    const side = mirror ? 'enemy' : 'friendly', foeSide = mirror ? 'friendly' : 'enemy';
+    const d = mirror ? -1 : 1;
+    const attackers = [
+      legacy('hammer', side, reverse ? 102 : 100, 480),
+      legacy('hammer', side, 101, 480),
+      legacy('sword', side, reverse ? 100 : 102, 480),
+    ];
+    for (const unit of attackers) unit.engaged = true;
+    const primary = custom('axe', true, foeSide);
+    const secondary = custom('axe', true, foeSide);
+    primary.id = 200; primary.x = 480 + d * 28; primary.attackIn = 999;
+    secondary.id = 201; secondary.x = 480 + d * 40; secondary.attackIn = 999; secondary.shieldHp = 8;
+    secondary.speed = 0;
+    const units = [...attackers, primary, secondary];
+    const battle = arena(...(reverse ? units.reverse() : units));
+    battle.step(.01);
+    expect(primary).toMatchObject({ hp: 31, shieldHp: 0, speed: 93 }); // 64 raw, 35 covered
+    expect(secondary).toMatchObject({ hp: 49, shieldHp: 0, speed: 93 }); // 20 splash, 9 covered
+
+    const smallHits = [legacy('shield', side, 100, 480), legacy('shield', side, 101, 480)];
+    const guarded = custom('axe', true, foeSide);
+    guarded.id = 200; guarded.x = 480 + d * 28; guarded.attackIn = 999;
+    arena(...smallHits, guarded).step(.01);
+    expect(guarded).toMatchObject({ hp: 60, shieldHp: 21, speed: 85 }); // 5 + 5 in one step
   }
 });
 
@@ -787,6 +874,24 @@ function observe(page: Page): string[] {
   return errors;
 }
 
+test('R2BAL1 workshop distinguishes compiled movement from movement after shield break', async ({ page }) => {
+  const errors = observe(page);
+  await page.goto('./');
+  await page.locator('#workshop summary').click();
+  await page.locator('#custom-weapon').selectOption('axe');
+  await page.locator('#custom-offhand').selectOption('shield');
+  await page.locator('#custom-armor').selectOption('heavy_armor');
+  await page.locator('#custom-accessory').selectOption('swift_charm');
+  await expect(page.locator('#grip-note')).toContainText('Giảm 15% phần đòn Khiên đỡ. Tốc khi còn Khiên 81 · khi vỡ 89.');
+  await expect(page.locator('#custom-stats')).toContainText('HP thân 92 / HP Khiên 30');
+  await expect(page.locator('#custom-stats')).toContainText('Tốc 81 · Giá 60 Vàng · CD 3.2s');
+  await page.locator('#custom-offhand').selectOption('empty');
+  await expect(page.locator('#grip-note')).toContainText('Cầm hai tay (+30% damage vũ khí)');
+  await expect(page.locator('#custom-stats')).toContainText('HP thân 92 / HP Khiên 0');
+  await expect(page.locator('#custom-stats')).toContainText('Tốc 81 · Giá 50 Vàng · CD 3.2s');
+  expect(errors).toEqual([]);
+});
+
 test.describe('R2W1 visual integration', () => {
   test.use({ hasTouch: true });
   for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'}: draft, real frames, grips, flip, keyboard and touch panel`, async ({ page }) => {
@@ -841,9 +946,9 @@ test.describe('R2W1 visual integration', () => {
     await page.locator('#apply-custom').tap();
     for (const side of ['player', 'bot']) await expect(page.locator(`#${side}-slots .slot`).first()).toHaveAttribute('data-unit-type', 'custom:spear:0');
     await page.locator('[data-equipment="armor"]').tap();
-    await expect(page.locator('#equipment-title')).toContainText('placeholder');
+    await expect(page.locator('#equipment-title')).toHaveText('Giáp');
     await page.locator('[data-choice="heavy_armor"]').tap();
-    await expect(canvas).toHaveAttribute('data-visual-id', 'spear');
+    await expect.poll(read).toMatchObject({ weaponId: 'spear', armor: 'heavy_armor' });
     await expect(page.locator('#draft-status')).toContainText('Nháp chưa áp dụng');
     await page.locator('#close-equipment').click();
     await expect(page.locator('[data-equipment="armor"]')).toBeFocused();
@@ -1238,7 +1343,7 @@ test.describe('R2W4 presentation', () => {
     await expect(page.locator('#equipment-panel')).toBeInViewport();
     await page.locator('[data-choice="light_armor"]').tap();
     await expect(page.locator('#draft-status')).toContainText('Nháp chưa áp dụng');
-    await expect(page.locator('#equipment-summary')).toContainText('chưa có lớp hình riêng');
+    await expect(page.locator('#equipment-summary')).toContainText('Light Armor · Vital Charm');
     await page.locator('#close-equipment').tap();
     await expect(page.locator('[data-equipment="armor"]')).toBeFocused();
     for (const select of await page.locator('.equipment-position select').all()) expect((await select.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -1272,6 +1377,8 @@ test.describe('R2W4 presentation', () => {
     await page.locator('#start').click(); await page.locator('#setup').click();
     for (let slot = 0; slot < 5; slot++) {
       await page.locator('#custom-slot').selectOption(String(slot)); await page.locator('#custom-weapon').selectOption('short_sword');
+      await page.locator('#custom-armor').selectOption('heavy_armor');
+      await page.locator('#custom-accessory').selectOption('vital_charm');
       await page.locator('#custom-offhand').selectOption('shield'); await page.locator('#apply-custom').click();
     }
     await page.locator('#start').click(); await page.locator('#summon').click();
@@ -1282,7 +1389,11 @@ test.describe('R2W4 presentation', () => {
       for (const l of state.labels) {
         expect(l.maxShield).toBe(30 * l.members.length);
         shieldSeen ||= l.shieldHp > 0;
-        if (l.shieldHp === 0) { depleted = true; expect(state.rigs.filter(r => l.members.includes(r.id!)).every(r => !r.shield)).toBe(true); }
+        if (l.shieldHp === 0) {
+          depleted = true;
+          for (const id of l.members) expect(state.rigs.find(r => r.id === id))
+            .toMatchObject({ shield: false, armor: 'heavy_armor', accessory: 'vital_charm' });
+        }
       }
       await page.waitForTimeout(60);
     }
@@ -1290,6 +1401,125 @@ test.describe('R2W4 presentation', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
     await test.info().attach('crowd-hud', { body: JSON.stringify({ peak, samples, shieldSeen, depleted }), contentType: 'application/json' });
+  });
+});
+
+test('R2W5 desktop: equipment changes canvas pixels, follows five actors through attacks and clears for None', async ({ page }) => {
+  const errors = observe(page);
+  await page.goto('./');
+  await page.locator('#workshop summary').click();
+  await page.locator('#still-preview').check();
+  const canvas = page.locator('#workshop-preview canvas');
+  const read = () => canvas.evaluate(c => JSON.parse(c.dataset.visual!) as RigReading);
+  const pixelImage = () => canvas.evaluate((c: HTMLCanvasElement) => c.toDataURL());
+  await page.locator('#custom-weapon').selectOption('short_sword');
+  await expect.poll(read).toMatchObject({ weaponId: 'short_sword', armor: null, accessory: null });
+  const bare = await pixelImage();
+  const images = new Set<string>();
+  for (const armor of ['', ...TEMP_R2D_ARMORS.map(item => item.id)]) {
+    await page.locator('#custom-armor').selectOption(armor);
+    for (const accessory of ['', ...TEMP_R2D_ACCESSORIES.map(item => item.id)]) {
+      await page.locator('#custom-accessory').selectOption(accessory);
+      await expect.poll(read).toMatchObject({ armor: armor || null, accessory: accessory || null });
+      images.add(await pixelImage());
+    }
+  }
+  expect(images.size).toBe(16);
+  await page.locator('#custom-armor').selectOption('');
+  await page.locator('#custom-accessory').selectOption('');
+  await expect.poll(read).toMatchObject({ armor: null, accessory: null });
+  expect(await pixelImage()).toBe(bare);
+
+  for (const [i, [weaponId, offhand, grip, hands]] of ([
+    ['short_sword', 'shield', 'one_hand', 1], ['axe', 'empty', 'two_hand_grip', 2],
+    ['spear', 'empty', 'fixed_two_hand', 2], ['short_sword', 'empty', 'one_hand', 1],
+    ['spear', 'empty', 'fixed_two_hand', 2],
+  ] as const).entries()) {
+    const appearanceId = APPEARANCES[i].id;
+    const armor = TEMP_R2D_ARMORS[i % 3].id, accessory = TEMP_R2D_ACCESSORIES[i % 3].id;
+    await page.locator('#custom-appearance').selectOption(appearanceId);
+    await page.locator('#custom-weapon').selectOption(weaponId);
+    await page.locator('#custom-offhand').selectOption(offhand);
+    await page.locator('#custom-armor').selectOption(armor);
+    await page.locator('#custom-accessory').selectOption(accessory);
+    for (const facing of ['right', 'left']) {
+      const expected = { appearanceId, armor, accessory, weaponId, grip, hands, facing, shield: offhand === 'shield' };
+      await expect.poll(read).toMatchObject({ ...expected, actorFrame: 0 });
+      const idle = await pixelImage();
+      const attack = await canvas.evaluate((node: HTMLCanvasElement) => new Promise<{ pose: RigReading; pixels: string }>(resolve => {
+        const deadline = performance.now() + 1500;
+        document.querySelector<HTMLButtonElement>('#try-attack')!.click();
+        const sample = () => {
+          const pose = JSON.parse(node.dataset.visual!) as RigReading;
+          if (pose.weaponFrame === 1 || performance.now() > deadline) resolve({ pose, pixels: node.toDataURL() });
+          else requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }));
+      expect(attack.pose).toMatchObject({ ...expected, weaponFrame: 1 });
+      expect(attack.pose.actorFrame).not.toBe(0);
+      expect(attack.pose.anchorError).toBeLessThan(1e-9);
+      expect(attack.pose.supportError).toBeLessThan(1e-9);
+      expect(attack.pixels).not.toBe(idle);
+      await expect.poll(read).toMatchObject({ actorFrame: 0 });
+      await page.locator('#flip-preview').click();
+    }
+  }
+  await expect(page.locator('#custom-status')).toContainText('0/5 Custom');
+  expect(errors).toEqual([]);
+});
+
+test.describe('R2W5 mobile 390x844', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test('five applied gear profiles, paid Player/Bot, draft isolation and rig cleanup', async ({ page }) => {
+    const errors = observe(page);
+    await page.goto('./');
+    await page.locator('#workshop summary').tap();
+    const preview = page.locator('#workshop-preview canvas');
+    const fight = page.locator('#battlefield canvas');
+    const readPreview = () => preview.evaluate(node => JSON.parse(node.dataset.visual!) as RigReading);
+    const readFight = () => fight.evaluate(node => JSON.parse(node.dataset.rigs!) as RigReading[]);
+    const profiles = APPEARANCES.map(({ id }, i) => ({
+      appearanceId: id, weaponId: i === 1 ? 'spear' : 'short_sword',
+      armor: TEMP_R2D_ARMORS[i]?.id ?? null, accessory: TEMP_R2D_ACCESSORIES[(i + 1) % 3].id,
+    }));
+    for (const [slot, profile] of profiles.entries()) {
+      await page.locator('#custom-slot').selectOption(String(slot));
+      await page.locator('#custom-appearance').selectOption(profile.appearanceId);
+      await page.locator('#custom-weapon').selectOption(profile.weaponId);
+      await page.locator('#custom-offhand').selectOption(slot === 0 ? 'shield' : 'empty');
+      await page.locator('#custom-armor').selectOption(profile.armor ?? '');
+      await page.locator('#custom-accessory').selectOption(profile.accessory);
+      await expect.poll(readPreview).toMatchObject(profile);
+      await page.locator('#apply-custom').tap();
+      for (const side of ['player', 'bot']) await expect(page.locator(`#${side}-slots .slot`).nth(slot))
+        .toHaveAttribute('data-appearance-id', profile.appearanceId);
+    }
+    const summaries = page.locator('.build-summary small');
+    const applied = await summaries.allTextContents();
+    await page.locator('#custom-slot').selectOption('0');
+    await page.locator('#custom-armor').selectOption('heavy_armor');
+    await page.locator('#custom-accessory').selectOption('');
+    await expect.poll(readPreview).toMatchObject({ armor: 'heavy_armor', accessory: null });
+    await expect(page.locator('#draft-status')).toContainText('Nháp chưa áp dụng');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator('#start').tap();
+    await page.locator('#summon').tap();
+    await expect.poll(readFight).toEqual(expect.arrayContaining([expect.objectContaining({ ...profiles[0], facing: 'right', shield: true })]));
+    await expect.poll(async () => (await readFight()).some(r => r.facing === 'left')).toBe(true);
+    for (const rig of await readFight()) expect(rig).toMatchObject(profiles.find(p => p.appearanceId === rig.appearanceId)!);
+    await page.locator('#start').tap();
+    await expect(fight).toHaveAttribute('data-rig-count', '0');
+    await page.locator('#setup').tap();
+    expect(await summaries.allTextContents()).toEqual(applied);
+    for (const [slot, profile] of profiles.entries()) {
+      await page.locator('#custom-slot').selectOption(String(slot));
+      await expect.poll(readPreview).toMatchObject(profile);
+    }
+    await page.locator('#clear-custom').tap();
+    await expect.poll(readPreview).toMatchObject({ armor: null, accessory: null });
+    expect((await summaries.allTextContents()).slice(0, 4)).toEqual(applied.slice(0, 4));
+    expect(errors).toEqual([]);
   });
 });
 

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { CHARACTER_VISUALS } from './CharacterVisual';
 import { DEFAULT_APPEARANCE } from './Appearance';
 import type { AppearanceId } from './Appearance';
+import type { EquipmentLoadout } from './UnitBuild';
 import swordSource from '../assets/visuals/ShortSword1.png?url';
 import axeSource from '../assets/visuals/Axe1.png?url';
 import spearSource from '../assets/visuals/Spear1.png?url';
@@ -186,6 +187,73 @@ export function registerVisualFrames(scene: Phaser.Scene): void {
     for (const [i,rect] of WEAPON_VISUALS[id].frames.entries()) if (!texture.has(`w${i}`)) texture.add(`w${i}`, 0, ...rect);
   }
 }
+
+type VisualEquipment = Pick<EquipmentLoadout, 'armor' | 'accessory'>;
+
+function drawArmor(front: Phaser.GameObjects.Graphics, back: Phaser.GameObjects.Graphics, armor: string | null, [x, y]: Point, [sx, sy]: Point): void {
+  switch (armor) {
+    case 'light_armor':
+      front.fillStyle(0x362b28).fillRect(x, y + 1, 9, 5).fillRect(x + 1, y + 6, 7, 2)
+        .fillRect(sx, sy + 1, 7, 4).fillRect(sx + 1, sy, 5, 2);
+      front.fillStyle(0xa4653c).fillRect(x + 1, y + 2, 7, 4).fillRect(x + 2, y + 6, 4, 1)
+        .fillRect(sx + 1, sy + 1, 5, 3);
+      front.fillStyle(0xe3b67b).fillRect(x + 1, y + 1, 2, 4).fillRect(x + 2, y + 5, 2, 1)
+        .fillRect(sx + 2, sy, 3, 2);
+      front.fillStyle(0x6b4736).fillRect(x + 4, y + 4, 4, 2);
+      break;
+    case 'chain_armor':
+      front.fillStyle(0x223338).fillRect(x, y, 10, 9).fillRect(sx, sy + 1, 7, 5);
+      front.fillStyle(0x506c70).fillRect(x + 1, y + 1, 8, 7).fillRect(sx + 1, sy + 2, 5, 3);
+      front.fillStyle(0xb0d3cb);
+      for (let row = 0; row < 3; row++) {
+        const start = x + 1 + row % 2;
+        for (let ring = 0; ring < 3; ring++) front.fillRect(start + ring * 3, y + 1 + row * 2, 2, 1);
+      }
+      front.fillRect(sx + 1, sy + 2, 2, 1).fillRect(sx + 4, sy + 3, 2, 1);
+      break;
+    case 'heavy_armor':
+      back.fillStyle(0x263040).fillRect(sx + 3, sy, 8, 8);
+      back.fillStyle(0x667d99).fillRect(sx + 5, sy + 1, 5, 5);
+      front.fillStyle(0x252e44).fillRect(x + 1, y, 10, 8).fillRect(x, y + 2, 12, 4).fillRect(x + 2, y + 8, 8, 2)
+        .fillRect(sx, sy + 2, 11, 4).fillRect(sx + 1, sy + 1, 9, 6).fillRect(sx + 2, sy, 7, 8);
+      front.fillStyle(0x7e9ab8).fillRect(x + 1, y + 1, 10, 6).fillRect(x + 3, y + 7, 6, 2)
+        .fillRect(sx + 1, sy + 2, 9, 3).fillRect(sx + 3, sy + 1, 5, 5);
+      front.fillStyle(0xd2e0ec).fillRect(x + 2, y + 1, 7, 2).fillRect(x + 2, y + 3, 2, 2)
+        .fillRect(sx + 2, sy + 1, 6, 2);
+      front.fillStyle(0x4c617e).fillRect(x + 4, y + 6, 6, 2).fillRect(sx + 6, sy + 5, 4, 1);
+      break;
+  }
+}
+
+function drawAccessory(front: Phaser.GameObjects.Graphics, accessory: string | null, [cx, cy]: Point, [x, y]: Point): void {
+  switch (accessory) {
+    case 'vital_charm':
+      front.fillStyle(0x4f2b2c).fillRect(cx + 1, cy - 1, 2, 3).fillRect(cx + 5, cy - 1, 2, 3)
+        .fillRect(cx + 1, cy + 2, 6, 4).fillRect(cx + 2, cy + 6, 4, 1);
+      front.fillStyle(0xf2cf85).fillRect(cx + 2, cy + 1, 1, 1).fillRect(cx + 5, cy + 1, 1, 1)
+        .fillRect(cx + 2, cy + 2, 4, 4);
+      front.fillStyle(0xd64854).fillRect(cx + 3, cy + 3, 2, 2);
+      front.fillStyle(0xffa491).fillRect(cx + 3, cy + 3, 1, 1);
+      break;
+    case 'swift_charm':
+      front.fillStyle(0x1c3438).fillRect(x + 1, y - 1, 5, 3).fillRect(x, y + 2, 7, 4)
+        .fillRect(x - 1, y + 5, 4, 3).fillRect(x + 4, y + 5, 3, 2);
+      front.fillStyle(0xe7c883).fillRect(x + 2, y, 3, 1);
+      front.fillStyle(0x49c9b4).fillRect(x + 1, y + 2, 5, 2)
+        .fillRect(x, y + 4, 2, 3).fillRect(x + 4, y + 4, 2, 2);
+      front.fillStyle(0xa1f0d2).fillRect(x + 1, y + 2, 2, 2);
+      break;
+    case 'whetstone':
+      front.fillStyle(0x332a29).fillRect(x + 2, y - 1, 4, 2).fillRect(x, y + 1, 8, 6)
+        .fillRect(x + 1, y + 7, 6, 1);
+      front.fillStyle(0x9c694a).fillRect(x + 1, y + 3, 6, 4);
+      front.fillStyle(0xaab5b5).fillRect(x + 2, y + 1, 5, 3);
+      front.fillStyle(0xe1ddd0).fillRect(x + 2, y + 1, 4, 1);
+      front.fillStyle(0xe0ab6d).fillRect(x + 1, y + 4, 6, 1);
+      break;
+  }
+}
+
 export class WeaponRig {
   readonly root: Phaser.GameObjects.Container;
   private readonly actor: Phaser.GameObjects.Image;
@@ -194,14 +262,20 @@ export class WeaponRig {
   private readonly supportHand: Phaser.GameObjects.Image;
   private readonly shield: Phaser.GameObjects.Graphics;
   private readonly team: Phaser.GameObjects.Graphics;
+  private readonly rearArmor: Phaser.GameObjects.Graphics;
+  private readonly equipmentFront: Phaser.GameObjects.Graphics;
   private pose?: VisualPose;
   private weaponId = '';
   private grip: VisualGrip = 'one_hand';
   private facing = 'right';
   private appearanceId: AppearanceId = DEFAULT_APPEARANCE;
+  private armor: string | null = null;
+  private accessory: string | null = null;
   constructor(scene: Phaser.Scene, x: number, y: number, private readonly size = 1) {
     this.root = scene.add.container(x, y);
     this.team = scene.add.graphics();
+    this.rearArmor = scene.add.graphics();
+    this.equipmentFront = scene.add.graphics();
     this.actor = scene.add.image(-32, -64, 'lf-actor', 'a0').setOrigin(0);
     this.weapon = scene.add.image(0, 0, 'lf-axe', 'w2');
     this.mainHand = scene.add.image(0, 0, 'lf-actor', 'grip').setScale(.72).setVisible(false);
@@ -212,11 +286,22 @@ export class WeaponRig {
     this.shield.fillStyle(0x426681).fillTriangle(0, -9, 7, -9, 0, 9);
     this.shield.lineStyle(1.5, 0xa3d5ef).strokePoints(shieldOutline, true);
     this.shield.fillStyle(0xe0c78f).fillCircle(0, 0, 2.5);
-    this.root.add([this.team, this.weapon, this.actor, this.mainHand, this.supportHand, this.shield]);
+    this.root.add([this.team, this.rearArmor, this.weapon, this.actor, this.equipmentFront, this.mainHand, this.supportHand, this.shield]);
   }
-  setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', shieldHp = 0, side?: 'friendly' | 'enemy', appearanceId: AppearanceId = DEFAULT_APPEARANCE): void {
+  setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', shieldHp = 0, side?: 'friendly' | 'enemy',
+    appearanceId: AppearanceId = DEFAULT_APPEARANCE, equipment?: VisualEquipment): void {
     const v = WEAPON_VISUALS[id];
     const c = CHARACTER_VISUALS[appearanceId];
+    const armor = equipment?.armor ?? null, accessory = equipment?.accessory ?? null;
+    if (this.appearanceId !== appearanceId || this.pose?.actor !== pose.actor || this.armor !== armor || this.accessory !== accessory) {
+      this.armor = armor; this.accessory = accessory;
+      const x = -c.origin[0] + c.offset[0], y = -c.origin[1] + c.offset[1];
+      this.rearArmor.clear().setPosition(x, y).setScale(c.scale);
+      this.equipmentFront.clear().setPosition(x, y).setScale(c.scale);
+      const { chest, shoulder, hip } = c.equipmentAnchors[pose.actor];
+      drawArmor(this.equipmentFront, this.rearArmor, armor, chest, shoulder);
+      drawAccessory(this.equipmentFront, accessory, chest, hip);
+    }
     this.appearanceId = appearanceId;
     const scale = pose.scale ?? v.scale;
     this.weaponId = id; this.pose = pose; this.grip = grip; this.facing = facing;
@@ -229,8 +314,8 @@ export class WeaponRig {
     this.weapon.setTexture(`lf-${id}`, `w${pose.weapon}`).setOrigin(pose.pivot[0] / frame[2], pose.pivot[1] / frame[3])
       .setPosition(x, y).setScale(scale).setAngle(pose.angle);
     const twoHand = Boolean(pose.support);
-    // For two hands the shaft crosses IN FRONT of the coat, with both real glove crops over it.
-    this.root.moveTo(this.weapon, twoHand ? v.layers.twoHand : v.layers.oneHand);
+    // One hand stays behind the actor. Two hands cross the chest with both glove crops above.
+    this.root.moveTo(this.weapon, twoHand ? v.layers.twoHand + 2 : v.layers.oneHand + 1);
     this.mainHand.setPosition(x, y).setVisible(twoHand);
     if (pose.support) {
       const angle = pose.angle * Math.PI / 180, dx = (pose.support[0] - pose.pivot[0]) * scale, dy = (pose.support[1] - pose.pivot[1]) * scale;
@@ -255,7 +340,7 @@ export class WeaponRig {
     }
     return { weaponId: this.weaponId, appearanceId: this.appearanceId, actorTexture: this.actor.texture.key,
       grip: this.grip, facing: this.facing, actorFrame: p.actor, weaponFrame: p.weapon,
-      hands: p.support ? 2 : 1, shield: this.shield.visible,
+      hands: p.support ? 2 : 1, shield: this.shield.visible, armor: this.armor, accessory: this.accessory,
       anchorError: Math.hypot(this.weapon.x - (p.hand[0] - character.origin[0]), this.weapon.y - (p.hand[1] - character.origin[1])), supportError,
       anatomicalSupportError: p.support ? Math.hypot(this.supportHand.x - (character.anchors[p.actor].support[0] - character.origin[0]), this.supportHand.y - (character.anchors[p.actor].support[1] - character.origin[1])) : 0 };
   }
