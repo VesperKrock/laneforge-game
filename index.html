@@ -13,12 +13,18 @@
     <main class="shell">
       <header class="masthead">
         <a class="brand" href="./" aria-label="LaneForge, trang chính"><span class="brand-mark" aria-hidden="true">LF</span>LANEFORGE</a>
-        <span class="build-tag">R2W4 LOCAL <span aria-hidden="true">/</span> R1D MẶC ĐỊNH</span>
+        <span class="build-tag">R4A <span aria-hidden="true">/</span> R1D MẶC ĐỊNH</span>
       </header>
 
       <section class="intro" aria-labelledby="title">
         <div><p class="eyebrow">CHIẾN THUẬT MỘT CHIẾN TUYẾN</p><h1 id="title">Giữ tuyến. Tiến lên.</h1><p class="lede">Triệu hồi đúng lúc. Đơn vị tự tiến và chiến đấu để phá căn cứ đối phương.</p></div>
-        <button id="start" class="start-button" type="button">Bắt đầu</button>
+        <div class="match-controls">
+          <label for="battle-mode">Chế độ</label>
+          <select id="battle-mode" aria-describedby="mode-description mode-loadout"></select>
+          <p id="mode-description"></p>
+          <p id="mode-loadout">Bot dùng cùng năm slot đã áp dụng với bạn.</p>
+          <button id="start" class="start-button" type="button">Bắt đầu</button>
+        </div>
       </section>
 
       <section class="armory" aria-labelledby="armory-title">

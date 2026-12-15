@@ -202,6 +202,12 @@ Security Gate `PASS_HEURISTIC`: 26 candidate / 26 tracked / 17 ignore checks / 0
 - Rà có giới hạn Spear10, Spear11, Spear4 từ contact sheet R2W3: lần lượt móc/glaive mảnh, đầu hai nhánh và rìu hai cạnh nhỏ; không đủ silhouette Bardiche lưỡi dài một phía. Chỉnh pivot/scale không sửa được nghĩa hình. Bardiche tiếp tục **OPEN_ART**, 22/23; không đề nghị thêm PNG hoặc sửa Gate trong R2W4.
 - Nghiệm thu source cuối, so sánh ảnh cùng model, browser real-clock, full regression và manifest được ghi trong hồ sơ review local. QA trình duyệt 390×844 không thay cho điện thoại thật. Chồng hình do luật stack, giáp/phụ kiện chưa có layer và bundle Phaser vẫn là giới hạn công khai; không sửa gameplay để chữa hình ảnh.
 
+## R4A–R4A.2 — Ba ải khó và hạn giữ Vàng của Chỉ Huy
+
+- Ngày 15/12/2026, Owner ưu tiên PvE, tạm hoãn R3 thẻ và duyệt phát hành có điều kiện. Solo giữ luật và trace cũ. Ba ải dùng cùng năm build đã Apply, cùng Vàng và cooldown với Player. Đội hình Bot riêng dành cho đề xuất R4B.
+- Chỉ Huy bắt đầu hạn 5 giây từ lần đầu bỏ lượt mua hợp lệ để dành Vàng. Đổi mục tiêu dùng cùng hạn. Khi bị áp sát hoặc nhịp tới có thể qua hạn, Bot chọn quân hợp lệ ngay nếu có. Repro local trên hai lịch bước giảm từ 6,74–6,76 xuống 4,493–4,50 giây.
+- Bằng chứng local có đường thắng bằng phản công trên cả ba ải. Mẫu custom và preset cho thấy đánh đổi theo vai trò. Giữ HP lõi custom 60 và các thông số R2BAL1. Cân bằng dài hạn và điện thoại thật còn mở.
+
 ## OPEN / PROPOSED
 
 | ID | Cần chốt | Hiện trạng |

@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Battle, DEMO, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
+import { Battle, BATTLE_MODES, DEMO, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
 import type { Side, UnitKind } from './game/Battle';
 import { BattleScene } from './game/BattleScene';
 import { WorkshopScene } from './game/WorkshopScene';
@@ -20,6 +20,9 @@ function element<T extends HTMLElement>(id: string): T {
 const battle = new Battle();
 const start = element<HTMLButtonElement>('start');
 const setup = element<HTMLButtonElement>('setup');
+const modeSelect = element<HTMLSelectElement>('battle-mode');
+const modeDescription = element('mode-description');
+for (const [mode, text] of Object.entries(BATTLE_MODES)) modeSelect.add(new Option(text.name, mode));
 const selectionCount = element('selection-count');
 const workshopControls = element<HTMLFieldSetElement>('workshop-controls');
 const customSlot = element<HTMLSelectElement>('custom-slot');
@@ -269,7 +272,7 @@ function updateUi(): void {
   const highlighted = battle.botChoice && battle.elapsed - battle.botChoice.at < 1 ? battle.botChoice.slot : -1;
   const customs = battle.loadout.map((_, slot) => battle.getCustomProfile(slot));
   const customKey = customs.map(p => p ? JSON.stringify(p.build) : '').join(',');
-  const ui = [battle.phase, customKey, editorSlot, draftDirty, editorNotice, selected.join(','), battle.loadout.join(','), Math.floor(battle.gold.friendly), Math.floor(battle.gold.enemy), ...remaining.friendly, ...remaining.enemy, ...ready.friendly, ...ready.enemy, highlighted, battle.botChoice?.at, friendlyCount, battle.hits, battle.playerHp, battle.enemyHp, battle.event].join('|');
+  const ui = [battle.phase, battle.mode, customKey, editorSlot, draftDirty, editorNotice, selected.join(','), battle.loadout.join(','), Math.floor(battle.gold.friendly), Math.floor(battle.gold.enemy), ...remaining.friendly, ...remaining.enemy, ...ready.friendly, ...ready.enemy, highlighted, battle.botChoice?.at, friendlyCount, battle.hits, battle.playerHp, battle.enemyHp, battle.event].join('|');
   if (ui === previousUi) return;
   previousUi = ui;
   gold.textContent = String(Math.floor(battle.gold.friendly));
@@ -283,6 +286,8 @@ function updateUi(): void {
   start.textContent = battle.phase === 'ready' ? 'Bắt đầu' : 'Chơi lại';
   start.disabled = battle.phase === 'ready' && selected.length !== 5;
   setup.disabled = battle.phase === 'ready';
+  modeSelect.disabled = battle.phase !== 'ready';
+  if (modeDescription.textContent !== BATTLE_MODES[battle.mode].description) modeDescription.textContent = BATTLE_MODES[battle.mode].description;
   workshopControls.disabled = battle.phase !== 'ready';
   element('custom-status').textContent = `${customs.filter(Boolean).length}/5 Custom · Player/Bot dùng cùng năm bản thiết kế, cùng chỉ số, Vàng và CD.`;
   element('editor-title').textContent = `Sửa slot ${editorSlot + 1} · Bộ Binh demo`;
@@ -330,10 +335,16 @@ function updateUi(): void {
           : state === 'insufficient' ? 'Chưa đủ Vàng' : state === 'blocked' ? 'Cửa bị địch chặn' : side === 'enemy' ? 'Sẵn sàng' : 'Triệu hồi →';
   });
   const labels = { ready: 'Sẵn sàng — bấm Bắt đầu', running: 'Đang giao chiến', won: 'Thắng — căn cứ địch đã bị phá', lost: 'Thua — căn cứ ta đã bị phá' };
-  if (status.textContent !== labels[battle.phase]) status.textContent = labels[battle.phase];
+  const phaseLabel = battle.mode === 'solo' ? labels[battle.phase] : `${BATTLE_MODES[battle.mode].name} · ${labels[battle.phase]}`;
+  if (status.textContent !== phaseLabel) status.textContent = phaseLabel;
   status.dataset.phase = battle.phase;
+  status.dataset.mode = battle.mode;
 }
 
+modeSelect.addEventListener('change', () => {
+  if (!battle.setMode(modeSelect.value)) modeSelect.value = battle.mode;
+  updateUi();
+});
 start.addEventListener('click', () => {
   if (battle.phase === 'ready' && selected.length !== 5) return;
   battle.start(); updateUi();

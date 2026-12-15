@@ -19,6 +19,12 @@ h1 { font-size: clamp(29px, 3.8vw, 43px); line-height: 1.14; letter-spacing: -.0
 .start-button { flex-shrink: 0; background: #dbbc80; color: #182019; border: 1px solid #dbbc80; border-radius: 3px; min-width: 137px; min-height: 46px; padding: 10px 22px; font-size: 14px; font-weight: 700; }
 .start-button:hover { background: #f0cf91; }
 .start-button:disabled { opacity: .5; }
+.match-controls { display: grid; gap: 7px; width: min(100%, 310px); min-width: 0; }
+.match-controls label { font-size: 12px; font-weight: 650; }
+.match-controls select { width: 100%; min-width: 0; min-height: 44px; padding: 8px; border: 1px solid #74836e; border-radius: 3px; color: #e1e8df; background: #15211e; font: inherit; }
+.match-controls p { margin: 0; color: #a4afa7; font-size: 12px; line-height: 1.5; }
+.match-controls .start-button { margin-top: 3px; }
+@media (max-width: 700px) { .match-controls { width: 100%; } }
 .armory { border-top: 1px solid #26302e; padding: 20px 0; }
 .armory-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .armory-choices button, .setup-button { min-height: 44px; border: 1px solid #465448; border-radius: 3px; padding: 9px; background: #15211e; color: #bbcbbb; font-size: 12px; }

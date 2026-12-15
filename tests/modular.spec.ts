@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { Battle, DEFAULT_LOADOUT, TEMP_R1D_UNITS } from '../src/game/Battle';
-import type { Side, Unit, UnitKind } from '../src/game/Battle';
+import { Battle, BATTLE_MODES, DEFAULT_LOADOUT, DEMO, TEMP_R1D_UNITS } from '../src/game/Battle';
+import type { BattleMode, Side, Unit, UnitKind } from '../src/game/Battle';
 import { ACTIVE_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
 import { compileBuild, validateBuild, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES } from '../src/game/UnitBuild';
 import type { UnitBuild } from '../src/game/UnitBuild';
@@ -873,6 +873,382 @@ function observe(page: Page): string[] {
   page.on('request', r => { if (!r.url().startsWith('http://127.0.0.1:4173/') && !r.url().startsWith('data:')) errors.push('External request'); });
   return errors;
 }
+
+test('R4A mode selection locks during play and replay, and returning to Solo restores the baseline trace', () => {
+  const battle = new Battle(), solo = new Battle();
+  const draft = { ...equipped('axe', true, 'heavy_armor', 'swift_charm'), appearanceId: APPEARANCES[3].id };
+  expect(battle.mode).toBe('solo');
+  expect(battle.setMode('toString')).toBe(false);
+  expect(battle.setMode('raid')).toBe(true);
+  expect(battle.setCustomBuild(0, draft)).toBe(true);
+  expect(solo.setCustomBuild(0, draft)).toBe(true);
+  const applied = battle.getCustomProfile(0);
+  battle.start();
+  expect(battle.event).toContain(BATTLE_MODES.raid.name);
+  expect(battle.setMode('line')).toBe(false);
+  expect(battle.summon('friendly', 0)).toBe(true);
+  battle.start();
+  expect(battle.mode).toBe('raid');
+  expect(battle.getCustomProfile(0)).toBe(applied);
+  expect(battle.units).toEqual([]);
+  battle.prepare();
+  expect(battle.mode).toBe('raid');
+  expect(battle.setMode('solo')).toBe(true);
+  battle.start(); solo.start();
+  assert.ok(battle.summon('friendly', 0) && solo.summon('friendly', 0));
+  for (let i = 0; i < 500; i++) {
+    battle.step(.02); solo.step(.02);
+    assert.equal(state(battle), state(solo));
+  }
+});
+
+test('R4A Bot changes tactics with mode, holds a short reserve and reacts to the actual frontline', () => {
+  const withHammer = ['sword', 'axe', 'shield', 'gladiator', 'hammer'] as const;
+  for (const schedule of [[.02], [.013, .027]]) {
+    const board = (mode: BattleMode, own: UnitKind[] = [], foes: UnitKind[] = [], withAoe = false, gold = 100,
+      ownX = 610, foeX = 560) => {
+      const battle = new Battle();
+      assert.ok(battle.setMode(mode));
+      if (withAoe) assert.ok(battle.setLoadout(withHammer));
+      battle.start();
+      battle.gold.enemy = gold;
+      const defenders = own.map((kind, i) => legacy(kind, 'enemy', 100 + i, ownX + i * 8));
+      const attackers = foes.map((kind, i) => legacy(kind, 'friendly', 200 + i, foeX - i * 12));
+      battle.units = [...defenders, ...attackers];
+      for (const unit of battle.units) { unit.speed = 0; unit.attackIn = 999; }
+      return battle;
+    };
+    const advance = (battle: Battle, seconds: number) => {
+      for (let tick = 0; battle.elapsed < seconds; tick++) battle.step(schedule[tick % schedule.length]);
+      return battle.botChoice;
+    };
+    expect(advance(board('raid'), .75)).toMatchObject({ slot: 3 });
+    expect(advance(board('line'), .75)).toMatchObject({ slot: 2 });
+    expect(advance(board('command'), .75)).toMatchObject({ slot: 1 });
+    const saving = board('line', [], [], false, 32.25);
+    expect(advance(saving, .75)).toBeUndefined();
+    expect(advance(saving, 2.25)).toMatchObject({ slot: 2 });
+    expect(advance(board('raid', [], [], false, 32.25), .75)).toMatchObject({ slot: 3 });
+    expect(advance(board('line', ['shield'], ['sword']), .75)).toMatchObject({ slot: 4, reason: 'Hỗ trợ sau tuyến trước' });
+    expect(advance(board('line', ['shield', 'spear'], ['sword'], false, 100, 440, 397), .75))
+      .toMatchObject({ reason: 'Phản công sau tuyến trước' });
+    expect(advance(board('command', ['shield'], ['sword', 'axe', 'gladiator'], true), .75))
+      .toMatchObject({ slot: 4, reason: 'Đánh cụm quân bằng AOE' });
+    expect(advance(board('command', ['shield', 'hammer'], ['shield', 'axe', 'gladiator'], true), .75))
+      .toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
+    expect(advance(board('command', [], ['shield']), .75)).toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
+    expect(advance(board('command', [], ['sword'], false, 17, 610, 739), .75))
+      .toMatchObject({ slot: 3, reason: 'Ứng cứu căn cứ' });
+
+    const duplicates = new Battle();
+    const duplicate = equipped('short_sword', false, 'light_armor', 'swift_charm');
+    assert.ok(duplicates.setMode('command'));
+    for (let slot = 0; slot < 5; slot++) assert.ok(duplicates.setCustomBuild(slot, duplicate));
+    duplicates.start();
+    const cluster: UnitKind[] = ['shield', 'axe', 'gladiator'];
+    duplicates.units = cluster.map((kind, i) => legacy(kind, 'friendly', 100 + i, 475 - i * 8));
+    for (const unit of duplicates.units) { unit.attackIn = 999; unit.speed = 0; }
+    expect(advance(duplicates, .75)).toMatchObject({ slot: 0 });
+    expect(advance(duplicates, 1.5)).toMatchObject({ slot: 1 });
+    expect(duplicates.units.filter(unit => unit.side === 'enemy').map(unit => unit.sourceSlot)).toEqual([0, 1]);
+  }
+});
+
+test('R4A.1 Commander reserves for a counter during a push and spends immediately under pressure', () => {
+  for (const schedule of [[.02], [.013, .027]]) {
+    const setup = (pushing: boolean) => {
+      const battle = new Battle();
+      assert.ok(battle.setMode('command'));
+      battle.start();
+      battle.gold.enemy = 16.25;
+      battle.units = [
+        legacy('shield', 'friendly', 100, pushing ? 225 : 700),
+        legacy('gladiator', 'enemy', 200, pushing ? 253 : 728),
+        legacy('gladiator', 'enemy', 201, pushing ? 310 : 755),
+      ];
+      for (const unit of battle.units) { unit.speed = 0; unit.attackIn = 999; }
+      return battle;
+    };
+    const pushing = setup(true), defending = setup(false);
+    let tick = 0;
+    while (pushing.elapsed < .75) {
+      const dt = schedule[tick++ % schedule.length];
+      pushing.step(dt);
+      defending.step(dt);
+    }
+    expect(pushing.canSummon('enemy', 3)).toBe(true);
+    expect(pushing.botChoice).toBeUndefined();
+    expect(defending.botChoice).toMatchObject({ slot: 3, reason: 'Ứng cứu căn cứ' });
+    while (pushing.elapsed < 4 && !pushing.botChoice) pushing.step(schedule[tick++ % schedule.length]);
+    expect(pushing.botChoice).toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
+    expect(pushing.gold.enemy).toBeCloseTo(16.25 + pushing.elapsed * DEMO.goldPerSecond - TEMP_R1D_UNITS.axe.cost, 8);
+    expect(pushing.cooldowns.enemy[1]).toBe(TEMP_R1D_UNITS.axe.cooldown);
+  }
+});
+
+test.describe('R4A.2 Commander bank deadline', () => {
+  const schedules = [[.02], [.013, .027]];
+  function commander() {
+    const battle = new Battle();
+    assert.ok(battle.setMode('command'));
+    assert.ok(battle.setLoadout(['gladiator', 'axe', 'shield', 'sword', 'hammer']));
+    assert.ok(battle.setCustomBuild(4, equipped('war_hammer', false, 'light_armor', 'whetstone')));
+    return battle;
+  }
+  function startAtContact(battle: Battle, gold: number, schedule: number[]) {
+    battle.start();
+    assert.ok(battle.summon('friendly', 2) && battle.summon('enemy', 2));
+    const [foe, screen] = battle.units;
+    foe.x = 156; screen.x = 184;
+    battle.gold.enemy = gold;
+    battle.cooldowns.enemy[2] = 0;
+    let tick = 0, time = 0;
+    const decide = () => {
+      time += .75;
+      while (battle.elapsed + 1e-7 < time) battle.step(schedule[tick++ % schedule.length]);
+    };
+    return { decide, foe, screen };
+  }
+  function retarget(battle: Battle, schedule: number[], gold: number, switchBack: boolean) {
+    const { decide } = startAtContact(battle, gold, schedule);
+    while (!battle.canSummon('enemy', 0) && battle.elapsed < 4) decide();
+    assert.ok(battle.canSummon('enemy', 0));
+    expect(battle.botChoice).toBeUndefined();
+    const start = battle.elapsed;
+    decide();
+    assert.ok(battle.summon('friendly', 0));
+    const recruit = battle.units.at(-1)!;
+    decide();
+    expect(battle.botChoice).toBeUndefined();
+    if (switchBack) {
+      // Show the isolated Shield again for one decision, then restore the cluster.
+      recruit.x = 124; recruit.speed = 0;
+      decide();
+      expect(battle.botChoice).toBeUndefined();
+      recruit.x = 156; recruit.speed = TEMP_R1D_UNITS.gladiator.speed;
+    }
+    while (!battle.botChoice && battle.elapsed < start + 6) decide();
+    const bought = battle.botChoice!;
+    expect(bought).toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
+    expect(bought.at - start).toBeLessThanOrEqual(5);
+    expect(battle.gold.enemy).toBeCloseTo(gold + battle.elapsed * DEMO.goldPerSecond - TEMP_R1D_UNITS.axe.cost, 8);
+    expect(battle.cooldowns.enemy[1]).toBe(TEMP_R1D_UNITS.axe.cooldown);
+    return { start, bought, snapshot: state(battle) };
+  }
+
+  test('one deadline survives the live Axe-to-Hammer repro and repeated target changes', () => {
+    for (const schedule of schedules) {
+      const battle = commander();
+      const before = retarget(battle, schedule, 16.25, false);
+      expect(retarget(battle, schedule, 16.25, false)).toEqual(before);
+      retarget(battle, schedule, 16.25, true);
+    }
+  });
+
+  test('pressure overrides an active reserve and replay starts an independent reserve', () => {
+    for (const schedule of schedules) {
+      const battle = commander();
+      const { decide, foe, screen } = startAtContact(battle, 16.25, schedule);
+      decide();
+      expect(battle.botChoice).toBeUndefined();
+      foe.x = 700; screen.x = 728;
+      decide();
+      expect(battle.botChoice).toMatchObject({ slot: 0, reason: 'Ứng cứu căn cứ' });
+
+      const interrupted = startAtContact(battle, 16.25, schedule);
+      interrupted.decide();
+      expect(battle.botChoice).toBeUndefined();
+      const fresh = retarget(commander(), schedule, 8.8, false);
+      expect(retarget(battle, schedule, 8.8, false)).toEqual(fresh);
+      battle.prepare();
+      expect(battle.setMode('solo') && battle.setMode('command')).toBe(true);
+      expect(retarget(battle, schedule, 8.8, false)).toEqual(fresh);
+    }
+  });
+
+  test('unaffordable decisions do not start a reserve and cooldown can block a purchase past the deadline', () => {
+    for (const schedule of schedules) {
+      const battle = commander();
+      const { decide } = startAtContact(battle, 5.05, schedule);
+      for (let i = 0; i < 3; i++) {
+        decide();
+        expect(battle.loadout.some((_, slot) => battle.canSummon('enemy', slot))).toBe(false);
+        expect(battle.botChoice).toBeUndefined();
+      }
+      decide();
+      expect(battle.canSummon('enemy', 0)).toBe(true);
+      expect(battle.botChoice).toBeUndefined();
+      const started = battle.elapsed;
+      battle.cooldowns.enemy.fill(20);
+      while (battle.elapsed < started + 5) decide();
+      expect(battle.botChoice).toBeUndefined();
+      assert.ok(battle.summon('friendly', 0));
+      battle.units.at(-1)!.x = 156;
+      battle.cooldowns.enemy.fill(0);
+      decide();
+      expect(battle.botChoice).toMatchObject({ slot: 1 });
+    }
+  });
+});
+
+test('R4A mirror keeps paid equipment, cooldown and shield break for both sides', () => {
+  for (const mode of ['raid', 'line', 'command']) {
+    const battle = new Battle();
+    assert.ok(battle.setMode(mode));
+    const input = { ...equipped('axe', true, 'heavy_armor', 'swift_charm'), appearanceId: APPEARANCES[2].id };
+    const profile = compileBuild(input);
+    assert.ok(battle.setCustomBuild(0, input));
+    battle.start();
+    for (const side of ['friendly', 'enemy'] as const) {
+      assert.ok(battle.summon(side, 0));
+      assert.equal(battle.gold[side], 100 - profile.cost);
+      assert.equal(battle.cooldowns[side][0], profile.cooldown);
+      assert.equal(battle.summon(side, 0), false);
+    }
+    const [left, right] = battle.units;
+    left.x = 466; right.x = 494;
+    for (const unit of battle.units) expect(unit).toMatchObject({ profile, shieldHp: 30, hp: 92, speed: 81, damage: 26 });
+    battle.cooldowns.enemy.fill(9999);
+    while (battle.elapsed < 3) battle.step(.02);
+    for (const unit of [left, right]) expect(unit).toMatchObject({ profile, shieldHp: 0, hp: 74, speed: 89, damage: 26 });
+    expect(battle.getCustomProfile(0)).toMatchObject({ hp: 92, shieldHp: 30, speed: 81, gripMode: 'one_hand' });
+    expect(Object.isFrozen(battle.getCustomProfile(0))).toBe(true);
+  }
+});
+
+test('R4A scripted comparison reuses legal purchases and is repeatable under fixed and uneven steps', async ({}, info) => {
+  class AuditedBattle extends Battle {
+    purchases: { side: Side; slot: number; cost: number; reason?: string }[] = [];
+    override summon(side: Side, slot: number): boolean {
+      const permitted = this.canSummon(side, slot), gold = this.gold[side];
+      const bought = super.summon(side, slot);
+      assert.equal(bought, permitted);
+      if (bought) {
+        const profile = this.getSlotProfile(slot);
+        const unit = this.units.at(-1)!;
+        assert.equal(this.gold[side], gold - profile.cost);
+        assert.equal(this.cooldowns[side][slot], profile.cooldown);
+        assert.equal(unit.side, side);
+        assert.equal(unit.x, side === 'friendly' ? DEMO.playerBaseX + DEMO.spawnOffset : DEMO.enemyBaseX - DEMO.spawnOffset);
+        assert.deepEqual([unit.hp, unit.damage, unit.speed, unit.shieldHp ?? 0],
+          [profile.hp, profile.damage, profile.speed, this.getCustomProfile(slot)?.shieldHp ?? 0]);
+        assert.equal(unit.profile, this.getCustomProfile(slot));
+        this.purchases.push({ side, slot, cost: profile.cost });
+      }
+      return bought;
+    }
+  }
+  function play(mode: BattleMode, mixed: boolean, schedule: number[]) {
+    const battle = new AuditedBattle();
+    assert.ok(battle.setMode(mode));
+    if (mixed) {
+      assert.ok(battle.setCustomBuild(0, equipped('axe', true, 'heavy_armor', 'swift_charm')));
+      assert.ok(battle.setCustomBuild(1, equipped('war_hammer', false, null, 'vital_charm')));
+      assert.ok(battle.setCustomBuild(4, equipped('spear', false, 'chain_armor', 'whetstone')));
+    } else assert.ok(battle.setLoadout(['sword', 'axe', 'shield', 'gladiator', 'hammer']));
+    const deck = JSON.stringify(effectiveDeck(battle));
+    battle.start();
+    assert.deepEqual([battle.gold.friendly, battle.gold.enemy, battle.playerHp, battle.enemyHp], [100, 100, 240, 240]);
+    const order = mixed ? [0, 3, 4, 1, 2, 3] : [2, 3, 1, 0, 4];
+    const hash = createHash('sha256');
+    let cursor = 0, nextBuy = 0, firstPressure: number | null = null;
+    let botFront: number = DEMO.enemyBaseX;
+    for (let tick = 0; battle.elapsed < 90 && battle.phase === 'running'; tick++) {
+      if (battle.elapsed + 1e-7 >= nextBuy) {
+        if (battle.summon('friendly', order[cursor % order.length])) cursor++;
+        nextBuy += .4;
+      }
+      const dt = schedule[tick % schedule.length];
+      const prior = { ...battle.gold }, purchaseCount = battle.purchases.length;
+      battle.step(dt);
+      const newPurchases = battle.purchases.slice(purchaseCount);
+      if (newPurchases.length) {
+        assert.equal(newPurchases.length, 1);
+        assert.equal(newPurchases[0].side, 'enemy');
+        assert.equal(newPurchases[0].slot, battle.botChoice?.slot);
+        newPurchases[0].reason = battle.botChoice?.reason;
+      }
+      for (const side of ['friendly', 'enemy'] as const) {
+        const cost = side === 'enemy' ? newPurchases[0]?.cost ?? 0 : 0;
+        assert.ok(Math.abs(battle.gold[side] - (Math.min(125, prior[side] + 5 * dt) - cost)) < 1e-7);
+        assert.ok(battle.gold[side] >= 0 && battle.gold[side] <= 125 && battle.cooldowns[side].every(Number.isFinite));
+      }
+      for (const unit of battle.units) {
+        assert.ok(Number.isFinite(unit.hp + unit.x + unit.speed + unit.attackIn + (unit.shieldHp ?? 0)));
+        if (unit.side === 'enemy') botFront = Math.min(botFront, unit.x);
+      }
+      if (battle.playerHp < 240) firstPressure ??= +battle.elapsed.toFixed(2);
+      hash.update(JSON.stringify([battle.phase, battle.gold, battle.cooldowns, battle.playerHp, battle.enemyHp, battle.botChoice,
+        battle.units.map(unit => [unit.id, unit.x, unit.hp, unit.shieldHp, unit.attackIn, unit.engaged])]));
+    }
+    assert.equal(JSON.stringify(effectiveDeck(battle)), deck);
+    const purchases = battle.purchases.filter(purchase => purchase.side === 'enemy');
+    assert.ok(purchases.length > 1 && cursor > 1);
+    return { mode, deck: mixed ? 'mixed' : 'preset', phase: battle.phase, elapsed: +battle.elapsed.toFixed(2),
+      bases: [battle.playerHp, battle.enemyHp], firstPressure, botFront: +botFront.toFixed(2), purchases: purchases.length,
+      spent: purchases.reduce((gold, purchase) => gold + purchase.cost, 0),
+      playerSpent: battle.purchases.filter(purchase => purchase.side === 'friendly').reduce((gold, purchase) => gold + purchase.cost, 0),
+      choices: purchases.slice(0, 5).map(purchase => ({ slot: purchase.slot, reason: purchase.reason })),
+      digest: hash.digest('hex') };
+  }
+  const readings = [];
+  for (const schedule of [[.02], [.013, .027]]) for (const mixed of [false, true]) {
+    for (const mode of Object.keys(BATTLE_MODES) as BattleMode[]) {
+      const result = play(mode, mixed, schedule);
+      assert.deepEqual(play(mode, mixed, schedule), result);
+      readings.push({ schedule, ...result });
+    }
+  }
+  await info.attach('r4a-scripted-comparison', { body: JSON.stringify(readings, null, 2), contentType: 'application/json' });
+});
+
+test.describe('R4A browser', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'} challenge start, replay and setup`, async ({ page }) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    if (!mobile) await page.clock.install();
+    await page.goto('./');
+    const mode = page.locator('#battle-mode'), status = page.locator('#battle-status');
+    const activate = (id: string) => mobile ? page.locator(id).tap() : page.locator(id).click();
+    await expect(mode).toHaveValue('solo');
+    await expect(mode.locator('option')).toHaveCount(4);
+    for (const value of ['line', 'command', 'raid'] as const) {
+      await mode.selectOption(value);
+      await expect(status).toContainText(BATTLE_MODES[value].name);
+      await expect(page.locator('#mode-description')).toHaveText(BATTLE_MODES[value].description);
+    }
+    await activate('#workshop summary');
+    await page.locator('#custom-armor').selectOption('heavy_armor');
+    await page.locator('#custom-accessory').selectOption('swift_charm');
+    await page.locator('#custom-offhand').selectOption('shield');
+    await activate('#apply-custom');
+    for (const side of ['player', 'bot']) await expect(page.locator(`#${side}-slots .slot`).first()).toHaveAttribute('data-unit-type', 'custom:axe:30');
+    await page.locator('#custom-accessory').selectOption('vital_charm'); // Unapplied draft.
+    await activate('#start');
+    await expect(status).toHaveAttribute('data-phase', 'running');
+    await expect(mode).toBeDisabled();
+    await expect(status).toContainText('Đột Kích');
+    await expect(page.locator('#bot-choice')).toContainText('Bot:');
+    if (!mobile) {
+      await page.clock.runFor(25_000);
+      await expect(status).toHaveAttribute('data-phase', 'lost');
+      await expect(status).toContainText('Đột Kích');
+      await expect(status).toContainText('Thua');
+    }
+    await activate('#start');
+    await expect(status).toHaveAttribute('data-phase', 'running');
+    await expect(mode).toHaveValue('raid');
+    await activate('#setup');
+    await expect(mode).toBeEnabled();
+    await expect(page.locator('#custom-accessory')).toHaveValue('swift_charm');
+    await mode.selectOption('solo');
+    await expect(status).toHaveText('Sẵn sàng — bấm Bắt đầu');
+    expect(await mode.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
 
 test('R2BAL1 workshop distinguishes compiled movement from movement after shield break', async ({ page }) => {
   const errors = observe(page);

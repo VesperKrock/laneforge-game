@@ -1,5 +1,11 @@
 # Roadmap LaneForge — Modular Unit + Weapon System
 
+## R4A + R4A.1 + R4A.2 — bản thử được duyệt có điều kiện
+
+Owner ưu tiên PvE trước R3 thẻ. Đột Kích (KHÓ) ép nhịp, Phòng Tuyến (KHÓ) giữ tuyến rồi phản công, Chỉ Huy (KHÓ+) chọn quân theo đối thủ thực tế. Bot dùng cùng năm slot đã áp dụng và cùng luật Vàng, CD, triệu hồi với Player. Solo là mặc định.
+
+Chỉ Huy dùng một hạn 5 giây tính từ lần đầu bỏ qua lượt mua hợp lệ để dành Vàng. Khi đổi quân dự định mua, hạn cũ vẫn áp dụng. Targeted QA đã qua. Phát hành phụ thuộc vào full regression và Security Gate. R4B đội hình riêng cho Bot là đề xuất. Sprite Bardiche và QA điện thoại thật còn mở.
+
 ## R2W5 + R2BAL1 — bản thử được duyệt có điều kiện
 
 Ghi nhận nghiệm thu R2W2 ngày 16/11/2026 trên baseline public `0661f62f8a47f2a6744c1f926bdd80bc66d632b9`: R2W2 đã tích hợp năm ngoại hình độc lập cho năm slot, validator/snapshot giữ tương thích build cũ và rig dùng anchor riêng cho từng actor. Không thay combat. Full regression 176/176 PASS với 1 worker và 176/176 PASS với 2 workers, không skip/retry/flaky; build/typecheck, Gate và audit đều đạt.
@@ -35,8 +41,8 @@ Mặc định vẫn là sáu preset R1D, chọn năm loại khác nhau làm đ�
 | R2C — PUBLISHED | Xưởng năm custom loadout độc lập cùng preset, UX mobile | Đã phát hành; có thể lắp các bản giống nhau; chưa thêm nút copy hay lưu dữ liệu |
 | R2D — PUBLISHED | Giáp/phụ kiện cộng chỉ số; không có DEF/MDEF/STR/KG | Baseline đã phát hành như trên; giữ nguyên số TEMP_R2D trong DECISIONS.md |
 | R2W1 — VISUAL INTEGRATION | Short Sword, Axe, Spear, War Hammer dùng sprite thật; 19 active còn lại và preset dùng fallback hình học; giáp/phụ kiện vẫn là placeholder | Full regression 1 và 2 workers; QA desktop/mobile 390×844, hai phe, rig lifecycle; exact asset hashes; Gate source/index/dist và audit trước phát hành |
-| R3 — PROPOSED | Thẻ hỗ trợ, nội tại/modifier/xung đột | Hợp đồng hiệu ứng và validator tổ hợp rõ ràng; không mặc nhiên triển khai toàn bộ 72 thẻ |
-| R4 — PROPOSED | PvE, onboarding và cân bằng; Dễ/Thường | Thử người mới, nhiều chiến thuật khả thi và nhiều đường thắng |
+| R3 — DEFERRED | Thẻ hỗ trợ, nội tại/modifier/xung đột | Owner ưu tiên PvE trước thẻ |
+| R4A–R4A.2 — RELEASE CANDIDATE | Ba thử thách PvE KHÓ/KHÓ+, dùng cùng năm build Player/Bot | Targeted QA đạt, phát hành có điều kiện |
 | R5 — PROPOSED | Mobile QA: touch, hiệu năng, Android/iOS | Kiểm thử thiết bị thật, pin, ổn định; QA trình duyệt mobile không đồng nghĩa đã có ứng dụng điện thoại |
 | R6 — PROPOSED | Nội dung, QA và phát hành thương mại | Phạm vi, tiêu chí phát hành và quy trình cửa hàng được Owner duyệt riêng |
 | Nhánh tương lai — OPEN | Xích, cung/nỏ, phép; projectile và tương tác đặc biệt | Duyệt cơ chế riêng trước khi chuyển từ catalogue sang gameplay |

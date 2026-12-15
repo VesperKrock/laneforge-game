@@ -35,6 +35,27 @@ export const UNIT_KINDS = Object.keys(TEMP_R1D_UNITS) as UnitKind[];
 export const DEFAULT_LOADOUT = ['sword', 'axe', 'shield', 'gladiator', 'spear'] as const;
 if (new Set<UnitKind>(DEFAULT_LOADOUT).size !== DEFAULT_LOADOUT.length) throw new Error('Summon slots must have unique unit types');
 const EPSILON = 1e-7;
+const MAX_STEP_SECONDS = .05;
+const COMMANDER_BANK_SECONDS = 5;
+
+export const BATTLE_MODES = Object.freeze({
+  solo: { name: 'Solo vs Bot', description: 'Đấu một trận với Bot tiêu chuẩn.' },
+  raid: { name: 'Ải 1 · Đột Kích · KHÓ', description: 'Bot dùng quân nhanh, hiệu quả theo Vàng để ép tuyến từ sớm.' },
+  line: { name: 'Ải 2 · Phòng Tuyến · KHÓ', description: 'Bot dựng tiền tuyến, đưa hỗ trợ theo sau rồi phản công.' },
+  command: { name: 'Ải 3 · Chỉ Huy · KHÓ+', description: 'Bot đổi quân để phá cụm, hạ mục tiêu bền hoặc ứng cứu căn cứ.' },
+} as const);
+export type BattleMode = keyof typeof BATTLE_MODES;
+type Challenge = Exclude<BattleMode, 'solo'>;
+
+// Score weights only. All three modes use the same purchases and combat as Solo.
+const CHALLENGE_TACTICS = {
+  raid: { value: 1.45, tempo: 1.35, hold: .25, reach: .25, burst: 0, support: 1, splash: 1.3, breaker: .6,
+    repeat: 1.5, saveSeconds: .75, reason: 'Ép nhịp bằng quân hiệu quả theo Vàng' },
+  line: { value: .8, tempo: .35, hold: 2.6, reach: .55, burst: 0, support: 5, splash: 3.5, breaker: .8,
+    repeat: 2, saveSeconds: 2.25, reason: 'Dựng tiền tuyến bền' },
+  command: { value: .7, tempo: .45, hold: 1.1, reach: .9, burst: .9, support: 2.5, splash: 6, breaker: 2.2,
+    repeat: 3.5, saveSeconds: 2.25, reason: 'Bổ sung quân đa dụng' },
+};
 
 export type Phase = 'ready' | 'running' | 'won' | 'lost';
 export type Side = 'friendly' | 'enemy';
@@ -63,7 +84,7 @@ export interface Unit {
 const presetSupport = compileCombatBehavior({ kind: 'support_retreat', retreatSpeed: TEMP_R1D.retreatSpeed,
   kiteDistance: TEMP_R1D.kiteDistance, supportOffset: TEMP_R1D.supportOffset, nearbyMelee: TEMP_R1D.nearbyMelee });
 const presetSplash = compileCombatBehavior({ kind: 'splash', ...TEMP_R1D.splash });
-const behaviorOf = (unit: Unit): CombatBehavior => unit.profile?.behavior
+const behaviorOf = (unit: Pick<Unit, 'kind' | 'profile'>): CombatBehavior => unit.profile?.behavior
   ?? (unit.kind === 'spear' ? presetSupport : unit.kind === 'hammer' ? presetSplash : SINGLE_TARGET);
 const isSupport = (unit: Unit) => behaviorOf(unit).kind === 'support_retreat';
 function applyDamage(target: Unit, damage: number): void {
@@ -85,6 +106,16 @@ export class Battle {
   get loadout(): readonly UnitKind[] { return this.selected; }
   // Private fields keep the legacy preset-only serialized golden traces unchanged.
   #customProfiles: readonly (CompiledUnitProfile | undefined)[] = Object.freeze(Array(5).fill(undefined));
+  #mode: BattleMode = 'solo';
+  #commanderBankDeadline?: number;
+  get mode(): BattleMode { return this.#mode; }
+
+  setMode(mode: string): boolean {
+    if (this.phase !== 'ready' || !Object.hasOwn(BATTLE_MODES, mode)) return false;
+    if (mode !== this.#mode) this.#commanderBankDeadline = undefined;
+    this.#mode = mode as BattleMode;
+    return true;
+  }
 
   private validSlot(slot: number): boolean { return Number.isInteger(slot) && slot >= 0 && slot < 5; }
 
@@ -148,7 +179,9 @@ export class Battle {
     this.nextId = 0;
     this.botDecisionIn = TEMP_R1C.botDecisionSeconds;
     this.botChoice = undefined;
-    this.event = 'Solo vs Bot — mỗi bên có Vàng và năm CD riêng.';
+    this.#commanderBankDeadline = undefined;
+    this.event = this.#mode === 'solo' ? 'Solo vs Bot — mỗi bên có Vàng và năm CD riêng.'
+      : `${BATTLE_MODES[this.#mode].name} — hai bên dùng cùng năm slot và luật triệu hồi.`;
   }
 
   canSummon(side: Side, slot: number): boolean {
@@ -163,6 +196,7 @@ export class Battle {
     this.gold[side] -= profile.cost;
     this.cooldowns[side][slot] = profile.cooldown;
     this.spawn(side, slot);
+    if (side === 'enemy' && this.#mode === 'command') this.#commanderBankDeadline = undefined;
     this.event = `${side === 'friendly' ? 'Player' : 'Bot'}: ${profile.name} — trừ ${profile.cost} Vàng thử nghiệm.`;
     return true;
   }
@@ -171,7 +205,7 @@ export class Battle {
     if (this.phase !== 'running' || !Number.isFinite(seconds) || seconds <= 0) return;
     this.assertBattleInvariant();
     // A background tab never causes a large burst of movement or damage on return.
-    const dt = Math.min(seconds, 0.05);
+    const dt = Math.min(seconds, MAX_STEP_SECONDS);
     this.elapsed += dt;
     for (const side of ['friendly', 'enemy'] as const) {
       this.gold[side] = Math.min(DEMO.maxGold, this.gold[side] + DEMO.goldPerSecond * dt);
@@ -325,6 +359,7 @@ export class Battle {
   private chooseBotSlot(): { slot: number; reason: string } | undefined {
     const own = this.units.filter(unit => unit.side === 'enemy' && unit.hp > 0);
     const foes = this.units.filter(unit => unit.side === 'friendly' && unit.hp > 0);
+    if (this.#mode !== 'solo') return this.chooseChallengeSlot(this.#mode, own, foes);
     const melee = own.filter(unit => !isSupport(unit));
     const pressure = foes.some(unit => unit.x >= DEMO.enemyBaseX - 180);
     const durable = foes.some(unit => unit.hp >= TEMP_R1D_UNITS.axe.hp
@@ -355,6 +390,90 @@ export class Battle {
     if (preferred && preferred.score >= 8 && !pressure
       && this.gold.enemy < this.getSlotProfile(preferred.slot).cost) return undefined;
     return choices.find(choice => this.canSummon('enemy', choice.slot));
+  }
+
+  private chooseChallengeSlot(mode: Challenge, own: Unit[], foes: Unit[]): { slot: number; reason: string } | undefined {
+    if (!this.spawnIsClear('enemy')) return undefined;
+    const tactic = CHALLENGE_TACTICS[mode];
+    const melee = own.filter(unit => !isSupport(unit));
+    const front = melee.reduce<Unit | undefined>((best, unit) => !best || unit.x < best.x ? unit : best, undefined);
+    const threat = foes.reduce<Unit | undefined>((best, unit) =>
+      !best || unit.x > best.x || (unit.x === best.x && unit.id < best.id) ? unit : best, undefined);
+    const pressureLine = DEMO.enemyBaseX - 180;
+    const pressure = threat !== undefined && threat.x >= pressureLine;
+    const screened = front !== undefined && front.hp + (front.shieldHp ?? 0) >= 65;
+    const advancing = screened && front !== undefined && front.x < DEMO.width / 2;
+    const needsSupport = screened && own.length - melee.length < melee.length;
+    const hasSplash = own.some(unit => behaviorOf(unit).kind === 'splash');
+    const durableFoe = threat !== undefined && threat.hp + (threat.shieldHp ?? 0) >= TEMP_R1D_UNITS.axe.hp;
+    if (!threat && advancing && own.length >= 2 && this.#commanderBankDeadline === undefined) return undefined;
+
+    const choices = this.loadout.flatMap((kind, slot) => {
+      if (this.cooldowns.enemy[slot] > 0) return [];
+      const custom = this.getCustomProfile(slot);
+      const profile = this.getSlotProfile(slot);
+      const dps = profile.damage / profile.attackInterval;
+      const durability = profile.hp + (custom?.shieldHp ?? 0);
+      const value = (dps * 6 + durability / 2) / profile.cost;
+      const tempo = profile.speed / 30 + 2 / profile.cooldown;
+      const reach = Math.max(0, profile.attackRange - 24) / 12;
+      const behavior = behaviorOf({ kind, profile: custom });
+      const count = own.filter(unit => custom ? unit.sourceSlot === slot : !unit.profile && unit.kind === kind).length;
+      let score = tactic.value * value + tactic.tempo * tempo + tactic.hold * durability / (screened ? 64 : 32)
+        + tactic.reach * reach + tactic.burst * profile.damage / 12 - count * 1.25
+        - (this.botChoice?.slot === slot ? tactic.repeat : 0);
+      let reason: string = tactic.reason;
+      if (mode === 'line' && advancing && !pressure) {
+        score += dps / 10 + reach;
+        reason = 'Phản công sau tuyến trước';
+      }
+      let strongestBonus = 0;
+      const favor = (bonus: number, label: string) => {
+        score += bonus;
+        if (bonus > strongestBonus) { strongestBonus = bonus; reason = label; }
+      };
+      if (behavior.kind === 'support_retreat' && needsSupport) {
+        favor(tactic.support, 'Hỗ trợ sau tuyến trước');
+      }
+      let counter = durableFoe && (dps >= 20 || profile.damage >= 20);
+      if (counter) favor(tactic.breaker * (dps / 10 + profile.damage / 20), 'Phá tuyến bền');
+      // Once AOE is on the field, rank further purchases on their other merits.
+      if (threat && !hasSplash && behavior.kind === 'splash') {
+        const radius = behavior.radius;
+        const neighbors = foes.filter(foe => foe !== threat && Math.abs(foe.x - threat.x) <= radius).length;
+        counter ||= neighbors > 0;
+        favor(tactic.splash * Math.min(neighbors, 2), 'Đánh cụm quân bằng AOE');
+      }
+      if (pressure) {
+        const windup = custom?.windup ?? (kind === 'axe' || kind === 'hammer' ? TEMP_R1D.firstHit[kind] : 0);
+        const approach = Math.max(0, this.spawnX('enemy') - threat.x - profile.attackRange) / profile.speed;
+        favor(10 / (1 + approach + windup), 'Ứng cứu căn cứ');
+      }
+      return [{ slot, reason, score, cost: profile.cost, counter }];
+    }).sort((a, b) => b.score - a.score || a.slot - b.slot);
+
+    const affordable = choices.find(choice => this.canSummon('enemy', choice.slot));
+    if (!affordable) return undefined;
+    const preferred = choices[0];
+    const missing = preferred.cost - this.gold.enemy;
+    if (!pressure && missing > 0 && preferred.score >= affordable.score + 2) {
+      const secondsToSave = missing / DEMO.goldPerSecond;
+      // During a push, a cheap refill can consume all the income needed for the actual counter.
+      const canSaveForCounter = mode === 'command' && preferred.counter && front && front.x < DEMO.width / 2 && threat
+        && secondsToSave <= COMMANDER_BANK_SECONDS
+        && threat.x + threat.speed * (secondsToSave + TEMP_R1C.botDecisionSeconds) < pressureLine;
+      if (canSaveForCounter || (missing <= tactic.saveSeconds * DEMO.goldPerSecond
+        && this.elapsed - (this.botChoice?.at ?? 0) < 3)) {
+        if (mode !== 'command') return undefined;
+        const deadline = this.#commanderBankDeadline ?? this.elapsed + COMMANDER_BANK_SECONDS;
+        // The next decision can land up to one capped step after its scheduled time.
+        if (this.elapsed + this.botDecisionIn + MAX_STEP_SECONDS <= deadline) {
+          this.#commanderBankDeadline = deadline;
+          return undefined;
+        }
+      }
+    }
+    return { slot: affordable.slot, reason: affordable.reason };
   }
 
   private spawn(side: Side, slot: number): void {
