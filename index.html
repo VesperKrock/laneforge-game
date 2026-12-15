@@ -13,16 +13,17 @@
     <main class="shell">
       <header class="masthead">
         <a class="brand" href="./" aria-label="LaneForge, trang chính"><span class="brand-mark" aria-hidden="true">LF</span>LANEFORGE</a>
-        <span class="build-tag">R4A <span aria-hidden="true">/</span> R1D MẶC ĐỊNH</span>
+        <span class="build-tag">R4C LOCAL <span aria-hidden="true">/</span> SOLO MẶC ĐỊNH</span>
       </header>
 
       <section class="intro" aria-labelledby="title">
         <div><p class="eyebrow">CHIẾN THUẬT MỘT CHIẾN TUYẾN</p><h1 id="title">Giữ tuyến. Tiến lên.</h1><p class="lede">Triệu hồi đúng lúc. Đơn vị tự tiến và chiến đấu để phá căn cứ đối phương.</p></div>
         <div class="match-controls">
           <label for="battle-mode">Chế độ</label>
-          <select id="battle-mode" aria-describedby="mode-description mode-loadout"></select>
+          <select id="battle-mode" aria-describedby="mode-description mode-loadout pve-stage-1 pve-stage-2 pve-stage-3"></select>
           <p id="mode-description"></p>
-          <p id="mode-loadout">Bot dùng cùng năm slot đã áp dụng với bạn.</p>
+          <p id="mode-loadout">Solo dùng cùng năm slot đã áp dụng cho hai phe.</p>
+          <ul id="pve-progress" aria-label="Tiến trình PvE"></ul>
           <button id="start" class="start-button" type="button">Bắt đầu</button>
         </div>
       </section>
@@ -33,7 +34,7 @@
         <p id="selection-count" role="status">Đã chọn 5/5</p>
         <details id="workshop" class="workshop">
           <summary>Xưởng lắp ráp · năm Unit độc lập</summary>
-          <p class="workshop-help">Tùy chọn: lắp từ một đến năm Unit, trộn Preset/Custom, được trùng vũ khí hoặc bản thiết kế. Bot dùng cùng đội hình. 23 vũ khí cận chiến theo năm nhóm, 20 món còn lại chỉ có trong danh mục thiết kế. Preset dùng hình học ◇; Custom có 5 ngoại hình và 22 sprite vũ khí. Bardiche chưa có sprite.</p>
+          <p class="workshop-help">Tùy chọn: lắp từ một đến năm Unit, trộn Preset/Custom, được trùng vũ khí hoặc bản thiết kế. 23 vũ khí cận chiến theo năm nhóm, 20 món còn lại chỉ có trong danh mục thiết kế. Preset và Custom dùng sprite trong trận. Bardiche chưa có sprite, mang dấu ◇.</p>
           <fieldset id="workshop-controls">
             <legend>Năm slot dùng trong trận</legend>
             <div id="slot-summaries" class="slot-summaries" role="group" aria-label="Năm bản thiết kế đã áp dụng"></div>
@@ -105,7 +106,7 @@
         </div>
       </section>
 
-      <footer><p><span class="temporary-label">TẠM THỜI / CHƯA CÂN BẰNG</span> Hai bên dùng cùng năm loại đã chọn, có Vàng riêng và CD từng slot. Cận chiến được chồng vị trí; Giáo vừa lùi vừa đánh khi địch áp sát, ưu tiên hỗ trợ sau cận chiến. Búa Chiến đánh 26 sát thương chính và lan 10 lên mọi địch khác trong bán kính 40 quanh mục tiêu. Ẩn tab tạm dừng trận local. TK = Trường Kiếm · RI = Rìu · KH = Khiên · GD = Kiếm Giác Đấu · GI = Giáo · BC = Búa Chiến. Chưa có Spell Card hay PvP.</p><span class="footer-wordmark" aria-hidden="true">FORGE YOUR LINE.</span></footer>
+      <footer><p><span class="temporary-label">TẠM THỜI / CHƯA CÂN BẰNG</span> Mỗi bên có năm slot, Vàng riêng và CD từng slot. Cận chiến được chồng vị trí; Giáo vừa lùi vừa đánh khi địch áp sát, ưu tiên hỗ trợ sau cận chiến. Búa Chiến đánh 26 sát thương chính và lan 10 lên mọi địch khác trong bán kính 40 quanh mục tiêu. Ẩn tab tạm dừng trận local. TK = Trường Kiếm · RI = Rìu · KH = Khiên · GD = Kiếm Giác Đấu · GI = Giáo · BC = Búa Chiến. Chưa có Spell Card hay PvP.</p><span class="footer-wordmark" aria-hidden="true">FORGE YOUR LINE.</span></footer>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

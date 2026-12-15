@@ -903,13 +903,11 @@ test('R4A mode selection locks during play and replay, and returning to Solo res
 });
 
 test('R4A Bot changes tactics with mode, holds a short reserve and reacts to the actual frontline', () => {
-  const withHammer = ['sword', 'axe', 'shield', 'gladiator', 'hammer'] as const;
   for (const schedule of [[.02], [.013, .027]]) {
-    const board = (mode: BattleMode, own: UnitKind[] = [], foes: UnitKind[] = [], withAoe = false, gold = 100,
+    const board = (mode: BattleMode, own: UnitKind[] = [], foes: UnitKind[] = [], gold = 100,
       ownX = 610, foeX = 560) => {
       const battle = new Battle();
       assert.ok(battle.setMode(mode));
-      if (withAoe) assert.ok(battle.setLoadout(withHammer));
       battle.start();
       battle.gold.enemy = gold;
       const defenders = own.map((kind, i) => legacy(kind, 'enemy', 100 + i, ownX + i * 8));
@@ -922,23 +920,23 @@ test('R4A Bot changes tactics with mode, holds a short reserve and reacts to the
       for (let tick = 0; battle.elapsed < seconds; tick++) battle.step(schedule[tick % schedule.length]);
       return battle.botChoice;
     };
-    expect(advance(board('raid'), .75)).toMatchObject({ slot: 3 });
+    expect(advance(board('raid'), .75)).toMatchObject({ slot: 0 });
     expect(advance(board('line'), .75)).toMatchObject({ slot: 2 });
     expect(advance(board('command'), .75)).toMatchObject({ slot: 1 });
-    const saving = board('line', [], [], false, 32.25);
+    const saving = board('line', [], [], 32.25);
     expect(advance(saving, .75)).toBeUndefined();
     expect(advance(saving, 2.25)).toMatchObject({ slot: 2 });
-    expect(advance(board('raid', [], [], false, 32.25), .75)).toMatchObject({ slot: 3 });
-    expect(advance(board('line', ['shield'], ['sword']), .75)).toMatchObject({ slot: 4, reason: 'Hỗ trợ sau tuyến trước' });
-    expect(advance(board('line', ['shield', 'spear'], ['sword'], false, 100, 440, 397), .75))
+    expect(advance(board('raid', [], [], 32.25), .75)).toMatchObject({ slot: 0 });
+    expect(advance(board('line', ['shield'], ['sword']), .75)).toMatchObject({ slot: 1, reason: 'Hỗ trợ sau tuyến trước' });
+    expect(advance(board('line', ['shield', 'spear'], ['sword'], 100, 440, 397), .75))
       .toMatchObject({ reason: 'Phản công sau tuyến trước' });
-    expect(advance(board('command', ['shield'], ['sword', 'axe', 'gladiator'], true), .75))
+    expect(advance(board('command', ['shield'], ['sword', 'axe', 'gladiator']), .75))
       .toMatchObject({ slot: 4, reason: 'Đánh cụm quân bằng AOE' });
-    expect(advance(board('command', ['shield', 'hammer'], ['shield', 'axe', 'gladiator'], true), .75))
+    expect(advance(board('command', ['shield', 'hammer'], ['shield', 'axe', 'gladiator']), .75))
       .toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
     expect(advance(board('command', [], ['shield']), .75)).toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
-    expect(advance(board('command', [], ['sword'], false, 17, 610, 739), .75))
-      .toMatchObject({ slot: 3, reason: 'Ứng cứu căn cứ' });
+    expect(advance(board('command', [], ['sword'], 17, 610, 739), .75))
+      .toMatchObject({ slot: 0, reason: 'Ứng cứu căn cứ' });
 
     const duplicates = new Battle();
     const duplicate = equipped('short_sword', false, 'light_armor', 'swift_charm');
@@ -948,9 +946,13 @@ test('R4A Bot changes tactics with mode, holds a short reserve and reacts to the
     const cluster: UnitKind[] = ['shield', 'axe', 'gladiator'];
     duplicates.units = cluster.map((kind, i) => legacy(kind, 'friendly', 100 + i, 475 - i * 8));
     for (const unit of duplicates.units) { unit.attackIn = 999; unit.speed = 0; }
-    expect(advance(duplicates, .75)).toMatchObject({ slot: 0 });
-    expect(advance(duplicates, 1.5)).toMatchObject({ slot: 1 });
-    expect(duplicates.units.filter(unit => unit.side === 'enemy').map(unit => unit.sourceSlot)).toEqual([0, 1]);
+    const ordinary = board('command', [], cluster, 100, 610, 475);
+    ordinary.units = duplicates.units.map(unit => ({ ...unit }));
+    expect(advance(duplicates, .75)).toEqual(advance(ordinary, .75));
+    const firstSlot = duplicates.botChoice!.slot;
+    expect(advance(duplicates, 1.5)).toEqual(advance(ordinary, 1.5));
+    expect(duplicates.botChoice!.slot).not.toBe(firstSlot);
+    expect(duplicates.units.filter(unit => unit.side === 'enemy')).toEqual(ordinary.units.filter(unit => unit.side === 'enemy'));
   }
 });
 
@@ -976,9 +978,9 @@ test('R4A.1 Commander reserves for a counter during a push and spends immediatel
       pushing.step(dt);
       defending.step(dt);
     }
-    expect(pushing.canSummon('enemy', 3)).toBe(true);
+    expect(pushing.canSummon('enemy', 0)).toBe(true);
     expect(pushing.botChoice).toBeUndefined();
-    expect(defending.botChoice).toMatchObject({ slot: 3, reason: 'Ứng cứu căn cứ' });
+    expect(defending.botChoice).toMatchObject({ slot: 0, reason: 'Ứng cứu căn cứ' });
     while (pushing.elapsed < 4 && !pushing.botChoice) pushing.step(schedule[tick++ % schedule.length]);
     expect(pushing.botChoice).toMatchObject({ slot: 1, reason: 'Phá tuyến bền' });
     expect(pushing.gold.enemy).toBeCloseTo(16.25 + pushing.elapsed * DEMO.goldPerSecond - TEMP_R1D_UNITS.axe.cost, 8);
@@ -992,7 +994,6 @@ test.describe('R4A.2 Commander bank deadline', () => {
     const battle = new Battle();
     assert.ok(battle.setMode('command'));
     assert.ok(battle.setLoadout(['gladiator', 'axe', 'shield', 'sword', 'hammer']));
-    assert.ok(battle.setCustomBuild(4, equipped('war_hammer', false, 'light_armor', 'whetstone')));
     return battle;
   }
   function startAtContact(battle: Battle, gold: number, schedule: number[]) {
@@ -1000,6 +1001,8 @@ test.describe('R4A.2 Commander bank deadline', () => {
     assert.ok(battle.summon('friendly', 2) && battle.summon('enemy', 2));
     const [foe, screen] = battle.units;
     foe.x = 156; screen.x = 184;
+    // Keep the Player Shield durable while the new Bot screen absorbs the clustered hits.
+    screen.attackIn = 999;
     battle.gold.enemy = gold;
     battle.cooldowns.enemy[2] = 0;
     let tick = 0, time = 0;
@@ -1091,32 +1094,96 @@ test.describe('R4A.2 Commander bank deadline', () => {
   });
 });
 
-test('R4A mirror keeps paid equipment, cooldown and shield break for both sides', () => {
-  for (const mode of ['raid', 'line', 'command']) {
-    const battle = new Battle();
-    assert.ok(battle.setMode(mode));
-    const input = { ...equipped('axe', true, 'heavy_armor', 'swift_charm'), appearanceId: APPEARANCES[2].id };
-    const profile = compileBuild(input);
-    assert.ok(battle.setCustomBuild(0, input));
-    battle.start();
-    for (const side of ['friendly', 'enemy'] as const) {
-      assert.ok(battle.summon(side, 0));
-      assert.equal(battle.gold[side], 100 - profile.cost);
-      assert.equal(battle.cooldowns[side][0], profile.cooldown);
-      assert.equal(battle.summon(side, 0), false);
+test('R4B Solo mirror keeps paid equipment, cooldown and shield break for both sides', () => {
+  const battle = new Battle();
+  expect(battle.mode).toBe('solo');
+  const input = { ...equipped('axe', true, 'heavy_armor', 'swift_charm'), appearanceId: APPEARANCES[2].id };
+  const profile = compileBuild(input);
+  assert.ok(battle.setCustomBuild(0, input));
+  battle.start();
+  for (const side of ['friendly', 'enemy'] as const) {
+    assert.ok(battle.summon(side, 0));
+    assert.equal(battle.gold[side], 100 - profile.cost);
+    assert.equal(battle.cooldowns[side][0], profile.cooldown);
+    assert.equal(battle.summon(side, 0), false);
+  }
+  const [left, right] = battle.units;
+  left.x = 466; right.x = 494;
+  for (const unit of battle.units) expect(unit).toMatchObject({ profile, shieldHp: 30, hp: 92, speed: 81, damage: 26 });
+  battle.cooldowns.enemy.fill(9999);
+  while (battle.elapsed < 3) battle.step(.02);
+  for (const unit of [left, right]) expect(unit).toMatchObject({ profile, shieldHp: 0, hp: 74, speed: 89, damage: 26 });
+  expect(battle.getCustomProfile(0)).toMatchObject({ hp: 92, shieldHp: 30, speed: 81, gripMode: 'one_hand' });
+  expect(Object.isFrozen(battle.getCustomProfile(0))).toBe(true);
+});
+
+const challengeSlots = {
+  raid: ['gladiator', 'custom:short_sword:0', 'sword', 'custom:sabre:0', 'custom:axe:0'],
+  line: ['sword', 'custom:spear:0', 'shield', 'custom:falchion:30', 'hammer'],
+  command: ['gladiator', 'axe', 'custom:short_sword:30', 'custom:spear:0', 'custom:war_hammer:0'],
+} as const;
+
+test('R4B fixed decks survive Player edits and replay; all 15 slots charge and spawn their own profiles', () => {
+  const battle = new Battle();
+  const slots = [0, 1, 2, 3, 4];
+  const modes = ['raid', 'line', 'command'] as const;
+  const botDeck = () => slots.map(slot => battle.getSideSlotProfile('enemy', slot));
+  const decks = modes.map(mode => {
+    expect(battle.setMode(mode)).toBe(true);
+    return botDeck();
+  });
+  for (const slot of slots) expect(battle.setCustomBuild(slot, equipped('longsword', false, 'heavy_armor', 'swift_charm'))).toBe(true);
+  expect(battle.clearCustomBuild(2)).toBe(true);
+  expect(battle.setLoadout(['shield', 'hammer', 'axe', 'gladiator', 'spear'])).toBe(true);
+  const players = slots.map(slot => battle.getSlotProfile(slot));
+  for (const [index, mode] of modes.entries()) {
+    expect(battle.setMode(mode)).toBe(true);
+    for (const slot of slots) {
+      const kind = battle.getSideSlotKind('enemy', slot);
+      const custom = battle.getSideCustomProfile('enemy', slot);
+      expect(custom ? `custom:${custom.weaponId}:${custom.shieldHp}` : kind).toBe(challengeSlots[mode][slot]);
+      expect(battle.getSideSlotProfile('enemy', slot)).toBe(decks[index][slot]);
+      if (custom) {
+        expect(Object.isFrozen(custom) && Object.isFrozen(custom.build.equipment)).toBe(true);
+        expect(compileBuild(custom.build)).toEqual(custom);
+      }
+      battle.start();
+      expect(battle.setMode('solo')).toBe(false);
+      expect(battle.getSideSlotProfile('enemy', slot)).toBe(decks[index][slot]);
+      expect(battle.getSideSlotProfile('friendly', slot)).toBe(players[slot]);
+      for (const side of ['friendly', 'enemy'] as const) {
+        const profile = battle.getSideSlotProfile(side, slot);
+        const applied = battle.getSideCustomProfile(side, slot);
+        battle.gold[side] = profile.cost - 1;
+        expect(battle.summon(side, slot)).toBe(false);
+        expect(battle.gold[side]).toBe(profile.cost - 1);
+        battle.gold[side] = 100;
+        expect(battle.summon(side, slot)).toBe(true);
+        expect(battle.gold[side]).toBe(100 - profile.cost);
+        expect(battle.cooldowns[side][slot]).toBe(profile.cooldown);
+        expect(battle.summon(side, slot)).toBe(false);
+        const unit = battle.units.at(-1)!;
+        expect(unit).toMatchObject({ side, kind: applied ? 'sword' : battle.getSideSlotKind(side, slot),
+          hp: profile.hp, damage: profile.damage, speed: profile.speed,
+          attackInterval: profile.attackInterval, attackRange: profile.attackRange });
+        expect(unit.profile).toBe(applied);
+        expect(unit.sourceSlot).toBe(applied ? slot : undefined);
+        expect(unit.shieldHp).toBe(applied?.shieldHp);
+      }
+      expect([battle.playerHp, battle.enemyHp]).toEqual([240, 240]);
     }
-    const [left, right] = battle.units;
-    left.x = 466; right.x = 494;
-    for (const unit of battle.units) expect(unit).toMatchObject({ profile, shieldHp: 30, hp: 92, speed: 81, damage: 26 });
-    battle.cooldowns.enemy.fill(9999);
-    while (battle.elapsed < 3) battle.step(.02);
-    for (const unit of [left, right]) expect(unit).toMatchObject({ profile, shieldHp: 0, hp: 74, speed: 89, damage: 26 });
-    expect(battle.getCustomProfile(0)).toMatchObject({ hp: 92, shieldHp: 30, speed: 81, gripMode: 'one_hand' });
-    expect(Object.isFrozen(battle.getCustomProfile(0))).toBe(true);
+    battle.prepare();
+    expect(botDeck()).toEqual(decks[index]);
+  }
+  expect(battle.setMode('solo')).toBe(true);
+  for (const slot of slots) {
+    expect(battle.getSideSlotProfile('enemy', slot)).toBe(players[slot]);
+    expect(battle.clearCustomBuild(slot)).toBe(true);
+    expect(battle.getSideSlotProfile('enemy', slot)).toBe(TEMP_R1D_UNITS[battle.loadout[slot]]);
   }
 });
 
-test('R4A scripted comparison reuses legal purchases and is repeatable under fixed and uneven steps', async ({}, info) => {
+test('R4A scripted comparison reuses legal side-specific purchases and is repeatable under fixed and uneven steps', async ({}, info) => {
   class AuditedBattle extends Battle {
     purchases: { side: Side; slot: number; cost: number; reason?: string }[] = [];
     override summon(side: Side, slot: number): boolean {
@@ -1124,15 +1191,16 @@ test('R4A scripted comparison reuses legal purchases and is repeatable under fix
       const bought = super.summon(side, slot);
       assert.equal(bought, permitted);
       if (bought) {
-        const profile = this.getSlotProfile(slot);
+        const profile = this.getSideSlotProfile(side, slot);
+        const custom = this.getSideCustomProfile(side, slot);
         const unit = this.units.at(-1)!;
         assert.equal(this.gold[side], gold - profile.cost);
         assert.equal(this.cooldowns[side][slot], profile.cooldown);
         assert.equal(unit.side, side);
         assert.equal(unit.x, side === 'friendly' ? DEMO.playerBaseX + DEMO.spawnOffset : DEMO.enemyBaseX - DEMO.spawnOffset);
         assert.deepEqual([unit.hp, unit.damage, unit.speed, unit.shieldHp ?? 0],
-          [profile.hp, profile.damage, profile.speed, this.getCustomProfile(slot)?.shieldHp ?? 0]);
-        assert.equal(unit.profile, this.getCustomProfile(slot));
+          [profile.hp, profile.damage, profile.speed, custom?.shieldHp ?? 0]);
+        assert.equal(unit.profile, custom);
         this.purchases.push({ side, slot, cost: profile.cost });
       }
       return bought;
@@ -1202,34 +1270,69 @@ test('R4A scripted comparison reuses legal purchases and is repeatable under fix
   await info.attach('r4a-scripted-comparison', { body: JSON.stringify(readings, null, 2), contentType: 'application/json' });
 });
 
-test.describe('R4A browser', () => {
+test.describe('R4B browser', () => {
   test.use({ hasTouch: true });
-  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'} challenge start, replay and setup`, async ({ page }) => {
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'} challenge roster, combat, replay and setup`, async ({ page }, info) => {
     const errors = observe(page);
+    await page.addInitScript(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":2}'));
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
     if (!mobile) await page.clock.install();
     await page.goto('./');
     const mode = page.locator('#battle-mode'), status = page.locator('#battle-status');
-    const activate = (id: string) => mobile ? page.locator(id).tap() : page.locator(id).click();
+    const botSlots = page.locator('#bot-slots .slot');
+    const playerFirst = page.locator('#player-slots .slot').first();
+    const activate = (id: string) => mobile ? page.locator(id).tap() : page.locator(id).press('Enter');
     await expect(mode).toHaveValue('solo');
     await expect(mode.locator('option')).toHaveCount(4);
+    await expect(page.locator('#mode-loadout')).toContainText('Solo dùng cùng năm slot');
+    await expect(botSlots).toHaveCount(5);
     for (const value of ['line', 'command', 'raid'] as const) {
       await mode.selectOption(value);
       await expect(status).toContainText(BATTLE_MODES[value].name);
       await expect(page.locator('#mode-description')).toHaveText(BATTLE_MODES[value].description);
+      await expect(page.locator('#mode-loadout')).toHaveText('Mỗi ải PvE có năm slot Bot riêng.');
+      await expect(page.locator('#bot-title')).toContainText(BATTLE_MODES[value].name);
+      expect(await botSlots.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.unitType))).toEqual(challengeSlots[value]);
     }
     await activate('#workshop summary');
+    await page.locator('#custom-appearance').selectOption('actor_2_1');
     await page.locator('#custom-armor').selectOption('heavy_armor');
     await page.locator('#custom-accessory').selectOption('swift_charm');
     await page.locator('#custom-offhand').selectOption('shield');
     await activate('#apply-custom');
-    for (const side of ['player', 'bot']) await expect(page.locator(`#${side}-slots .slot`).first()).toHaveAttribute('data-unit-type', 'custom:axe:30');
+    await expect(playerFirst).toHaveAttribute('data-unit-type', 'custom:axe:30');
+    await expect(page.locator('#custom-status')).toContainText('chỉ áp dụng cho Player');
     await page.locator('#custom-accessory').selectOption('vital_charm'); // Unapplied draft.
+    await expect(botSlots.nth(1).locator('.slot-note')).toContainText('Custom');
+    await expect(botSlots.nth(1).locator('.slot-note')).toContainText('Swift Charm');
+    await expect(botSlots.first().locator('.slot-note')).toContainText('Preset');
+    expect(await botSlots.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.unitType))).toEqual(challengeSlots.raid);
+    await activate('#workshop summary');
+    await page.locator('.bot-deployment').screenshot({ path: info.outputPath('prepare.png') });
     await activate('#start');
     await expect(status).toHaveAttribute('data-phase', 'running');
     await expect(mode).toBeDisabled();
     await expect(status).toContainText('Đột Kích');
-    await expect(page.locator('#bot-choice')).toContainText('Bot:');
+    await expect(page.locator('#bot-choice')).toContainText('Bot: Kiếm Giác Đấu');
+    await activate('#summon');
+    const canvas = page.locator('#battlefield canvas');
+    await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => JSON.parse(node.dataset.rigs ?? '[]'))).toContainEqual(
+      expect.objectContaining({ weaponId: 'axe', facing: 'right', shield: true, appearanceId: 'actor_2_1', armor: 'heavy_armor', accessory: 'swift_charm' }),
+    );
+    await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => {
+      const rigs: RigReading[] = JSON.parse(node.dataset.rigs ?? '[]');
+      const labels: { side: Side; members: number[] }[] = JSON.parse(node.dataset.labels ?? '[]');
+      const onScreen = (rig: RigReading, side: Side) => labels.some(label => label.side === side && label.members.includes(rig.id));
+      return {
+        fighting: Number(document.querySelector('#hits')?.textContent) > 0,
+        player: rigs.some(rig => onScreen(rig, 'friendly') && rig.facing === 'right' && rig.weaponId === 'axe'
+          && rig.appearanceId === 'actor_2_1' && rig.armor === 'heavy_armor' && rig.accessory === 'swift_charm'),
+        bot: rigs.some(rig => onScreen(rig, 'enemy') && rig.facing === 'left' && rig.armor === 'light_armor'
+          && ((rig.weaponId === 'sabre' && rig.appearanceId === 'actor_3_6' && rig.accessory === 'whetstone')
+            || (rig.weaponId === 'short_sword' && rig.appearanceId === 'actor_2_7' && rig.accessory === 'swift_charm'))),
+      };
+    }), { timeout: 10_000 }).toEqual({ fighting: true, player: true, bot: true });
+    await page.locator('.battle-panel').screenshot({ path: info.outputPath('combat.png') });
     if (!mobile) {
       await page.clock.runFor(25_000);
       await expect(status).toHaveAttribute('data-phase', 'lost');
@@ -1239,13 +1342,140 @@ test.describe('R4A browser', () => {
     await activate('#start');
     await expect(status).toHaveAttribute('data-phase', 'running');
     await expect(mode).toHaveValue('raid');
+    expect(await botSlots.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.unitType))).toEqual(challengeSlots.raid);
     await activate('#setup');
     await expect(mode).toBeEnabled();
     await expect(page.locator('#custom-accessory')).toHaveValue('swift_charm');
     await mode.selectOption('solo');
     await expect(status).toHaveText('Sẵn sàng — bấm Bắt đầu');
+    await expect(botSlots.first()).toHaveAttribute('data-unit-type', 'custom:axe:30');
+    await expect(botSlots.first().locator('.slot-note')).toContainText('Swift Charm');
+    await expect(page.locator('#mode-loadout')).toContainText('Solo dùng cùng năm slot');
     expect(await mode.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
+test('R4C validates saved progress and rejects locked choices even when options are edited', async ({ page }) => {
+  const errors = observe(page);
+  await page.goto('./');
+  const mode = page.locator('#battle-mode');
+  const progress = page.getByRole('list', { name: 'Tiến trình PvE' });
+  const forgeChoice = (value: string) => mode.evaluate((select: HTMLSelectElement, next) => {
+    select.querySelector<HTMLOptionElement>(`option[value="${next}"]`)!.disabled = false;
+    select.value = next;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, value);
+  await expect(mode).toHaveAccessibleDescription(/Ải 2 · Khóa — thắng Ải 1 để mở/);
+  await expect(mode.locator('[value="line"]')).toBeDisabled();
+  await expect(mode.locator('[value="command"]')).toBeDisabled();
+  await forgeChoice('line');
+  await expect(mode).toHaveValue('solo');
+  await expect(mode.locator('[value="line"]')).toBeDisabled();
+  for (const raw of ['{', '{"version":2,"completed":3}', '{"version":1,"completed":"3"}', ...[-1, 1.5, 4].map(completed => JSON.stringify({ version: 1, completed }))]) {
+    await page.evaluate(value => localStorage.setItem('laneforge.pve-progress', value), raw);
+    await page.reload();
+    await expect(progress.getByRole('listitem').first()).toHaveText('Ải 1 · Sẵn sàng');
+    await expect(mode.locator('[value="line"]')).toBeDisabled();
+  }
+  await page.evaluate(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":1}'));
+  await page.reload();
+  await expect(mode).toHaveValue('solo');
+  await expect(progress.getByRole('listitem').first()).toHaveText('Ải 1 · Đã hoàn thành');
+  await mode.focus();
+  await mode.press('End');
+  await expect(mode).toHaveValue('line');
+  await expect(mode.locator('[value="command"]')).toBeDisabled();
+  await page.locator('#start').press('Enter');
+  await forgeChoice('raid');
+  await expect(mode).toHaveValue('line');
+  await expect(mode).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
+test('R4C mobile fresh progress works when storage access is blocked', async ({ browser, baseURL }, info) => {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    await page.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+      get: () => { throw new DOMException('Storage blocked', 'SecurityError'); },
+    }));
+    const errors = observe(page);
+    await page.goto('./');
+    const mode = page.locator('#battle-mode');
+    await expect(mode).toHaveValue('solo');
+    await expect(mode.locator('[value="raid"]')).toBeEnabled();
+    await expect(mode.locator('[value="line"]')).toBeDisabled();
+    await mode.selectOption('raid');
+    await page.locator('.intro').screenshot({ path: info.outputPath('mobile-progress.png') });
+    await page.locator('#start').tap();
+    await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'running');
+    await page.locator('#setup').tap();
+    await page.locator('#workshop summary').tap();
+    await expect(page.locator('#custom-weapon')).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  } finally { await page.close(); }
+});
+
+test.describe('R4C preset sprites', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'} all six aliases, decorative shield and rig cleanup`, async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await page.goto('./');
+    const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+    const canvas = page.locator('#battlefield canvas');
+    await expect(canvas).toHaveAttribute('data-rig-count', '0');
+    const textures = await canvas.getAttribute('data-texture-count');
+    const rigs = () => canvas.evaluate(c => JSON.parse(c.dataset.rigs!) as RigReading[]);
+    const labels = () => canvas.evaluate(c => JSON.parse(c.dataset.labels!) as { side: Side; text: string; maxHp: number; maxShield: number }[]);
+    const aliases = (entries: [string, string, string, boolean][]) => entries.map(([weaponId, appearanceId, grip, shield]) =>
+      expect.objectContaining({ weaponId, appearanceId, grip, shield, facing: 'right', armor: null, accessory: null }));
+    await activate('#start');
+    for (const button of ['#summon-3', '#summon', '#summon-4']) await activate(button);
+    await expect.poll(rigs).toEqual(expect.arrayContaining(aliases([
+      ['short_sword', 'actor_2_4', 'one_hand', true], ['arming_sword', 'actor_2_1', 'one_hand', false], ['estoc', 'actor_2_7', 'one_hand', false],
+    ])));
+    await activate('[data-view="overview"]');
+    await expect.poll(async () => (await labels()).some(label => label.side === 'friendly' && label.maxHp >= 150)).toBe(true);
+    expect((await labels()).every(label => label.maxShield === 0 && !label.text.includes('◇'))).toBe(true);
+    if (!mobile) {
+      await expect(page.locator('#hits')).not.toHaveText('0');
+      await page.locator('.battle-panel').screenshot({ path: info.outputPath('desktop-presets.png') });
+    }
+    await activate('#setup');
+    await expect(canvas).toHaveAttribute('data-rig-count', '0');
+    await expect(canvas).toHaveAttribute('data-display-objects', '2');
+    await expect(canvas).toHaveAttribute('data-texture-count', textures!);
+    await activate('[data-kind="gladiator"]');
+    await activate('[data-kind="hammer"]');
+    await activate('[data-view="follow"]');
+    await activate('#start');
+    for (const button of ['#summon-2', '#summon-4', '#summon-5']) {
+      await expect(page.locator(button)).toBeEnabled();
+      await activate(button);
+    }
+    await expect.poll(rigs).toEqual(expect.arrayContaining(aliases([
+      ['axe', 'actor_1_1', 'two_hand_grip', false], ['spear', 'actor_2_1', 'fixed_two_hand', false], ['war_hammer', 'actor_3_6', 'one_hand', false],
+    ])));
+    await expect(canvas).toHaveAttribute('data-camera-zoom', mobile ? '1.5' : '1.15');
+    if (mobile) {
+      await expect(page.locator('#hits')).not.toHaveText('0');
+      await page.locator('.battle-panel').screenshot({ path: info.outputPath('mobile-presets.png') });
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await activate('#start');
+    await expect(canvas).toHaveAttribute('data-display-objects', '2');
+    await activate('#setup');
+    await activate('#workshop summary');
+    await page.locator('#custom-weapon').selectOption('bardiche');
+    await activate('#apply-custom');
+    await activate('#workshop summary');
+    await activate('#start');
+    await activate('#summon');
+    await expect.poll(async () => (await labels()).some(label => label.side === 'friendly' && label.text.includes('◇'))).toBe(true);
+    expect((await rigs()).every(rig => rig.facing !== 'right')).toBe(true);
     expect(errors).toEqual([]);
   });
 });
@@ -1703,7 +1933,7 @@ test('R2A.1: real browser combat and paid input remain deterministic across host
 
 test.describe('R2W4 presentation', () => {
   test.use({ hasTouch: true });
-  for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'}: paid crowd HUD, preset fallback, panel focus and shield depletion`, async ({ page }) => {
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'}: paid crowd HUD, preset sprite, panel focus and shield depletion`, async ({ page }) => {
     const errors = observe(page);
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
     await page.goto('./'); await page.locator('#workshop summary').click();
@@ -1744,12 +1974,14 @@ test.describe('R2W4 presentation', () => {
       await page.waitForTimeout(80);
     }
     expect(grouped).toBe(true); expect(peak).toBeGreaterThanOrEqual(4);
-    await page.locator('.battle-panel').screenshot({ path: `test-results/r2w4-${mobile ? 'mobile' : 'desktop'}-crowd.png` });
+    await page.locator('.battle-panel').screenshot({ path: test.info().outputPath('crowd.png') });
     await page.locator('#start').click(); await page.locator('#setup').click(); await page.locator('#workshop summary').click();
     for (let slot = 0; slot < 5; slot++) { await page.locator('#custom-slot').selectOption(String(slot)); await page.locator('#clear-custom').click(); }
     await page.locator('#start').click(); await page.locator('#summon').click();
-    await expect(canvas).toHaveAttribute('data-rig-count', '0');
-    await expect.poll(async () => (JSON.parse((await canvas.getAttribute('data-labels'))!) as Label[]).some(l => l.side === 'friendly' && l.text.includes('◇'))).toBe(true);
+    await expect.poll(async () => JSON.parse((await canvas.getAttribute('data-rigs'))!) as RigReading[]).toContainEqual(
+      expect.objectContaining({ weaponId: 'arming_sword', facing: 'right' }),
+    );
+    await expect.poll(async () => (JSON.parse((await canvas.getAttribute('data-labels'))!) as Label[]).some(l => l.side === 'friendly' && l.text.includes('TK') && !l.text.includes('◇'))).toBe(true);
     await page.locator('#start').click(); await page.locator('#setup').click();
     for (let slot = 0; slot < 5; slot++) {
       await page.locator('#custom-slot').selectOption(String(slot)); await page.locator('#custom-weapon').selectOption('short_sword');

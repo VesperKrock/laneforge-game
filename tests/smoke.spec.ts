@@ -1175,7 +1175,7 @@ test.use({hasTouch:true});
 test('production UI: two real economies, five player slots, five read-only bot slots and observable bot choices',async({page})=>{
   const errors=observe(page);await page.goto('./');
   const player=page.locator('#player-slots .slot'),bot=page.locator('#bot-slots .slot');
-  await expect(page.locator('.build-tag')).toContainText('R1D');
+  await expect(page.locator('#battle-mode')).toHaveValue('solo');
   await expect(page.locator('#player-hp')).toHaveText('240 / 240');
   await expect(page.locator('#enemy-hp')).toHaveText('240 / 240');
   await expect(player).toHaveCount(5);await expect(bot).toHaveCount(5);

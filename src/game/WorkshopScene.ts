@@ -40,7 +40,7 @@ export class WorkshopScene extends Phaser.Scene {
     const pose = visualPose(weaponId, gripMode, time, frame, this.still, appearanceId);
     const offset = pose.bodyOffset ?? [0, 0];
     this.rig.root.setPosition(180 + offset[0] * (this.facing === 'left' ? 2.7 : -2.7), 222 + offset[1]);
-    this.rig.setPose(weaponId, gripMode, pose, this.facing, shieldHp, undefined, appearanceId, build.equipment);
+    this.rig.setPose(weaponId, gripMode, pose, this.facing, shieldHp > 0, undefined, appearanceId, build.equipment);
     canvas.dataset.visual = JSON.stringify(this.rig.inspect());
   }
 }

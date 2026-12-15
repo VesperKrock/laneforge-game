@@ -22,7 +22,37 @@ const start = element<HTMLButtonElement>('start');
 const setup = element<HTMLButtonElement>('setup');
 const modeSelect = element<HTMLSelectElement>('battle-mode');
 const modeDescription = element('mode-description');
+const modeLoadout = element('mode-loadout');
+const botTitle = element('bot-title');
 for (const [mode, text] of Object.entries(BATTLE_MODES)) modeSelect.add(new Option(text.name, mode));
+const stages = ['raid', 'line', 'command'] as const;
+const progressKey = 'laneforge.pve-progress';
+function readProgress(): number {
+  try {
+    const raw = localStorage.getItem(progressKey);
+    const progress = raw === null ? null : JSON.parse(raw) as { version?: unknown; completed?: unknown } | null;
+    if (progress?.version === 1 && typeof progress.completed === 'number'
+      && Number.isInteger(progress.completed) && progress.completed >= 0 && progress.completed <= stages.length) return progress.completed;
+  } catch { /* Ignore unavailable storage or malformed progress. */ }
+  return 0;
+}
+let completedStages = readProgress();
+let clearedThisMatch = false;
+const stageControls = stages.map((stage, index) => {
+  const label = element('pve-progress').appendChild(document.createElement('li'));
+  label.id = `pve-stage-${index + 1}`;
+  const option = modeSelect.querySelector<HTMLOptionElement>(`option[value="${stage}"]`)!;
+  return { option, label };
+});
+function updateProgress(): void {
+  for (const [index, { option, label }] of stageControls.entries()) {
+    const locked = index > completedStages;
+    option.disabled = locked;
+    label.textContent = `Ải ${index + 1} · ${locked ? `Khóa — thắng Ải ${index} để mở`
+      : index < completedStages ? 'Đã hoàn thành' : 'Sẵn sàng'}`;
+  }
+}
+updateProgress();
 const selectionCount = element('selection-count');
 const workshopControls = element<HTMLFieldSetElement>('workshop-controls');
 const customSlot = element<HTMLSelectElement>('custom-slot');
@@ -266,6 +296,15 @@ const enemyHp = element('enemy-hp');
 let previousUi = '';
 
 function updateUi(): void {
+  const stage = stages.findIndex(mode => mode === battle.mode);
+  if (battle.phase !== 'won') clearedThisMatch = false;
+  else if (stage === completedStages) {
+    clearedThisMatch = true;
+    completedStages++;
+    try { localStorage.setItem(progressKey, JSON.stringify({ version: 1, completed: completedStages })); }
+    catch { /* The current session still retains progress. */ }
+    updateProgress();
+  }
   const friendlyCount = battle.units.filter(unit => unit.side === 'friendly').length;
   const remaining = { friendly: battle.cooldowns.friendly.map(value => value > 0 ? value.toFixed(1) : '0'), enemy: battle.cooldowns.enemy.map(value => value > 0 ? value.toFixed(1) : '0') };
   const ready = { friendly: slots.friendly.map((_slot, index) => battle.canSummon('friendly', index)), enemy: slots.enemy.map((_slot, index) => battle.canSummon('enemy', index)) };
@@ -277,7 +316,7 @@ function updateUi(): void {
   previousUi = ui;
   gold.textContent = String(Math.floor(battle.gold.friendly));
   botGold.textContent = String(Math.floor(battle.gold.enemy));
-  botChoice.textContent = battle.botChoice ? `Bot: ${battle.getSlotProfile(battle.botChoice.slot).name} · ${battle.botChoice.reason}` : 'Bot chưa triệu hồi.';
+  botChoice.textContent = battle.botChoice ? `Bot: ${battle.getSideSlotProfile('enemy', battle.botChoice.slot).name} · ${battle.botChoice.reason}` : 'Bot chưa triệu hồi.';
   allies.textContent = String(friendlyCount);
   hits.textContent = String(battle.hits);
   playerHp.textContent = `${battle.playerHp} / ${DEMO.baseHp}`;
@@ -288,8 +327,13 @@ function updateUi(): void {
   setup.disabled = battle.phase === 'ready';
   modeSelect.disabled = battle.phase !== 'ready';
   if (modeDescription.textContent !== BATTLE_MODES[battle.mode].description) modeDescription.textContent = BATTLE_MODES[battle.mode].description;
+  const solo = battle.mode === 'solo';
+  const matchup = solo ? 'Solo dùng cùng năm slot đã áp dụng cho hai phe.' : 'Mỗi ải PvE có năm slot Bot riêng.';
+  if (modeLoadout.textContent !== matchup) modeLoadout.textContent = matchup;
+  const opponent = solo ? 'Đối thủ cùng luật triệu hồi' : `Đội hình Bot · ${BATTLE_MODES[battle.mode].name}`;
+  if (botTitle.textContent !== opponent) botTitle.textContent = opponent;
   workshopControls.disabled = battle.phase !== 'ready';
-  element('custom-status').textContent = `${customs.filter(Boolean).length}/5 Custom · Player/Bot dùng cùng năm bản thiết kế, cùng chỉ số, Vàng và CD.`;
+  element('custom-status').textContent = `${customs.filter(Boolean).length}/5 Custom · ${solo ? 'Bot dùng cùng năm slot đã áp dụng.' : 'Thay đổi trong Xưởng chỉ áp dụng cho Player.'}`;
   element('editor-title').textContent = `Sửa slot ${editorSlot + 1} · Bộ Binh demo`;
   element('draft-status').textContent = `${editorNotice} ${battle.phase !== 'ready' ? 'Đội hình đã khóa; nháp không dùng trong trận.'
     : draftDirty ? `Slot ${editorSlot + 1}: Nháp chưa áp dụng — bấm Áp dụng build để thay slot này.`
@@ -311,9 +355,9 @@ function updateUi(): void {
     button.disabled = battle.phase !== 'ready' || (!selected.includes(kind) && selected.length === 5);
   }
   for (const side of ['friendly', 'enemy'] as const) slots[side].forEach(({ button, label }, index) => {
-    const custom = customs[index];
-    const kind = custom ? `custom:${custom.weaponId}:${custom.shieldHp}` : battle.loadout[index];
-    const profile = battle.getSlotProfile(index);
+    const custom = battle.getSideCustomProfile(side, index);
+    const kind = custom ? `custom:${custom.weaponId}:${custom.shieldHp}` : battle.getSideSlotKind(side, index);
+    const profile = battle.getSideSlotProfile(side, index);
     const buildKey = custom ? JSON.stringify(custom.build) : kind;
     if (button.dataset.buildKey !== buildKey) {
       button.dataset.buildKey = buildKey;
@@ -323,7 +367,7 @@ function updateUi(): void {
       button.querySelector('strong')!.textContent = profile.name;
       button.querySelector('.slot-price')!.textContent = `${profile.cost} Vàng · ${profile.cooldown}s CD`;
       const note = button.querySelector('.slot-note');
-      if (note) note.textContent = `${custom ? `Custom · ${appearanceName(custom.appearanceId)} · HP Khiên ${custom.shieldHp}` : 'Preset'} · HP ${profile.hp} · DMG ${profile.damage} · Nhịp ${profile.attackInterval}s · Tầm ${profile.attackRange} · Tốc ${profile.speed}`;
+      if (note) note.textContent = `${custom ? `Custom · ${appearanceName(custom.appearanceId)} · ${equipmentLabel(custom)} · HP Khiên ${custom.shieldHp}` : 'Preset'} · HP ${profile.hp} · DMG ${profile.damage} · Nhịp ${profile.attackInterval}s · Tầm ${profile.attackRange} · Tốc ${profile.speed}`;
     }
     const state = battle.phase !== 'running' ? 'inactive' : battle.cooldowns[side][index] > 0 ? 'cooling' : battle.gold[side] < profile.cost ? 'insufficient' : ready[side][index] ? 'ready' : 'blocked';
     button.dataset.state = state;
@@ -335,14 +379,22 @@ function updateUi(): void {
           : state === 'insufficient' ? 'Chưa đủ Vàng' : state === 'blocked' ? 'Cửa bị địch chặn' : side === 'enemy' ? 'Sẵn sàng' : 'Triệu hồi →';
   });
   const labels = { ready: 'Sẵn sàng — bấm Bắt đầu', running: 'Đang giao chiến', won: 'Thắng — căn cứ địch đã bị phá', lost: 'Thua — căn cứ ta đã bị phá' };
-  const phaseLabel = battle.mode === 'solo' ? labels[battle.phase] : `${BATTLE_MODES[battle.mode].name} · ${labels[battle.phase]}`;
+  let phaseLabel = battle.mode === 'solo' ? labels[battle.phase] : `${BATTLE_MODES[battle.mode].name} · ${labels[battle.phase]}`;
+  if (battle.phase === 'won' && stage >= 0) {
+    phaseLabel += !clearedThisMatch ? ' · Ải này đã hoàn thành.'
+      : stage + 1 === stages.length ? ' · Đã hoàn thành cả ba ải.' : ` · Đã mở Ải ${stage + 2}.`;
+  }
   if (status.textContent !== phaseLabel) status.textContent = phaseLabel;
   status.dataset.phase = battle.phase;
   status.dataset.mode = battle.mode;
 }
 
 modeSelect.addEventListener('change', () => {
-  if (!battle.setMode(modeSelect.value)) modeSelect.value = battle.mode;
+  const choice = modeSelect.value;
+  if (stages.findIndex(mode => mode === choice) > completedStages || !battle.setMode(choice)) {
+    modeSelect.value = battle.mode;
+    updateProgress();
+  }
   updateUi();
 });
 start.addEventListener('click', () => {

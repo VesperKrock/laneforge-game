@@ -1,5 +1,6 @@
-import { compileBuild, validateBuild } from './UnitBuild';
+import { compileBuild, TEMP_R2A_CORE, TEMP_R2A_SHIELD, validateBuild } from './UnitBuild';
 import type { CompiledUnitProfile, UnitBuild } from './UnitBuild';
+import type { AppearanceId } from './Appearance';
 import { compileCombatBehavior, SINGLE_TARGET } from './WeaponCatalog';
 import type { CombatBehavior } from './WeaponCatalog';
 
@@ -46,6 +47,41 @@ export const BATTLE_MODES = Object.freeze({
 } as const);
 export type BattleMode = keyof typeof BATTLE_MODES;
 type Challenge = Exclude<BattleMode, 'solo'>;
+
+type BotSlot = Readonly<{ kind: UnitKind; custom?: CompiledUnitProfile }>;
+type BotLoadout = readonly [BotSlot, BotSlot, BotSlot, BotSlot, BotSlot];
+const preset = (kind: UnitKind): BotSlot => Object.freeze({ kind });
+function recruit(mainHand: string, appearanceId: AppearanceId, armor: string, accessory: string, shield = false): BotSlot {
+  const custom = compileBuild({
+    coreId: TEMP_R2A_CORE.id, appearanceId,
+    equipment: { mainHand, armor, accessory,
+      offHand: shield ? { kind: 'shield', shieldId: TEMP_R2A_SHIELD.id } : { kind: 'empty' } },
+  });
+  return Object.freeze({ kind: 'sword', custom });
+}
+const BOT_LOADOUTS: Readonly<Record<Challenge, BotLoadout>> = Object.freeze({
+  raid: Object.freeze([
+    preset('gladiator'),
+    recruit('short_sword', 'actor_2_7', 'light_armor', 'swift_charm'),
+    preset('sword'),
+    recruit('sabre', 'actor_3_6', 'light_armor', 'whetstone'),
+    recruit('axe', 'actor_1_1', 'light_armor', 'vital_charm'),
+  ] as const),
+  line: Object.freeze([
+    preset('sword'),
+    recruit('spear', 'actor_2_7', 'chain_armor', 'vital_charm'),
+    preset('shield'),
+    recruit('falchion', 'actor_2_1', 'light_armor', 'swift_charm', true),
+    preset('hammer'),
+  ] as const),
+  command: Object.freeze([
+    preset('gladiator'),
+    preset('axe'),
+    recruit('short_sword', 'actor_2_4', 'heavy_armor', 'vital_charm', true),
+    recruit('spear', 'actor_1_1', 'chain_armor', 'swift_charm'),
+    recruit('war_hammer', 'actor_3_6', 'light_armor', 'whetstone'),
+  ] as const),
+});
 
 // Score weights only. All three modes use the same purchases and combat as Solo.
 const CHALLENGE_TACTICS = {
@@ -128,6 +164,20 @@ export class Battle {
     return this.#customProfiles[slot] ?? TEMP_R1D_UNITS[this.loadout[slot]];
   }
 
+  getSideSlotKind(side: Side, slot: number): UnitKind {
+    if (!this.validSlot(slot)) throw new RangeError('Expected a battle slot from 0 to 4');
+    return side === 'enemy' && this.#mode !== 'solo' ? BOT_LOADOUTS[this.#mode][slot].kind : this.loadout[slot];
+  }
+
+  getSideCustomProfile(side: Side, slot: number): CompiledUnitProfile | undefined {
+    return side === 'enemy' && this.#mode !== 'solo' ? BOT_LOADOUTS[this.#mode][slot]?.custom : this.getCustomProfile(slot);
+  }
+
+  getSideSlotProfile(side: Side, slot: number) {
+    const kind = this.getSideSlotKind(side, slot);
+    return this.getSideCustomProfile(side, slot) ?? TEMP_R1D_UNITS[kind];
+  }
+
   setCustomBuild(slot: number, build: unknown): boolean {
     if (this.phase !== 'ready' || !this.validSlot(slot) || !validateBuild(build).valid) return false;
     const profile = compileBuild(build as UnitBuild);
@@ -181,18 +231,18 @@ export class Battle {
     this.botChoice = undefined;
     this.#commanderBankDeadline = undefined;
     this.event = this.#mode === 'solo' ? 'Solo vs Bot — mỗi bên có Vàng và năm CD riêng.'
-      : `${BATTLE_MODES[this.#mode].name} — hai bên dùng cùng năm slot và luật triệu hồi.`;
+      : `${BATTLE_MODES[this.#mode].name} — Bot dùng đội hình riêng của ải.`;
   }
 
   canSummon(side: Side, slot: number): boolean {
     if ((side !== 'friendly' && side !== 'enemy') || !Number.isInteger(slot) || slot < 0 || slot >= this.loadout.length) return false;
-    const profile = this.getSlotProfile(slot);
+    const profile = this.getSideSlotProfile(side, slot);
     return this.phase === 'running' && this.cooldowns[side][slot] <= 0 && this.gold[side] >= profile.cost && this.spawnIsClear(side);
   }
 
   summon(side: Side, slot: number): boolean {
     if (!this.canSummon(side, slot)) return false;
-    const profile = this.getSlotProfile(slot);
+    const profile = this.getSideSlotProfile(side, slot);
     this.gold[side] -= profile.cost;
     this.cooldowns[side][slot] = profile.cooldown;
     this.spawn(side, slot);
@@ -408,10 +458,9 @@ export class Battle {
     const durableFoe = threat !== undefined && threat.hp + (threat.shieldHp ?? 0) >= TEMP_R1D_UNITS.axe.hp;
     if (!threat && advancing && own.length >= 2 && this.#commanderBankDeadline === undefined) return undefined;
 
-    const choices = this.loadout.flatMap((kind, slot) => {
+    const choices = BOT_LOADOUTS[mode].flatMap(({ kind, custom }, slot) => {
       if (this.cooldowns.enemy[slot] > 0) return [];
-      const custom = this.getCustomProfile(slot);
-      const profile = this.getSlotProfile(slot);
+      const profile = custom ?? TEMP_R1D_UNITS[kind];
       const dps = profile.damage / profile.attackInterval;
       const durability = profile.hp + (custom?.shieldHp ?? 0);
       const value = (dps * 6 + durability / 2) / profile.cost;
@@ -477,8 +526,8 @@ export class Battle {
   }
 
   private spawn(side: Side, slot: number): void {
-    const kind = this.loadout[slot];
-    const custom = this.getCustomProfile(slot);
+    const kind = this.getSideSlotKind(side, slot);
+    const custom = this.getSideCustomProfile(side, slot);
     const profile = custom ?? TEMP_R1D_UNITS[kind];
     this.units.push({
       id: this.nextId++, side, kind: custom ? 'sword' : kind,

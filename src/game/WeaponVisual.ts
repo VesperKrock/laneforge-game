@@ -288,7 +288,7 @@ export class WeaponRig {
     this.shield.fillStyle(0xe0c78f).fillCircle(0, 0, 2.5);
     this.root.add([this.team, this.rearArmor, this.weapon, this.actor, this.equipmentFront, this.mainHand, this.supportHand, this.shield]);
   }
-  setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', shieldHp = 0, side?: 'friendly' | 'enemy',
+  setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', showShield = false, side?: 'friendly' | 'enemy',
     appearanceId: AppearanceId = DEFAULT_APPEARANCE, equipment?: VisualEquipment): void {
     const v = WEAPON_VISUALS[id];
     const c = CHARACTER_VISUALS[appearanceId];
@@ -324,7 +324,7 @@ export class WeaponRig {
     this.supportHand.setVisible(twoHand);
     const support = c.anchors[pose.actor].support;
     this.shield.setPosition(support[0] - c.origin[0], support[1] - c.origin[1]);
-    this.shield.setVisible(shieldHp > 0 && grip === 'one_hand' && !twoHand);
+    this.shield.setVisible(showShield && grip === 'one_hand' && !twoHand);
     this.team.clear();
     if (side) this.team.lineStyle(2, side === 'friendly' ? 0x76dec3 : 0xf09b84).strokeEllipse(0, 2, 40, 10);
   }

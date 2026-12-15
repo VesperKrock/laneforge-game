@@ -1,8 +1,20 @@
 import Phaser from 'phaser';
-import { Battle, DEMO, TEMP_R1D_UNITS } from './Battle';
+import { Battle, DEMO, TEMP_R1D, TEMP_R1D_UNITS } from './Battle';
+import type { Unit, UnitKind } from './Battle';
+import type { AppearanceId } from './Appearance';
 import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig, visualPose } from './WeaponVisual';
+import type { VisualGrip } from './WeaponVisual';
 
 const DRAW_Y = { sword: 0, axe: -6, shield: 6, gladiator: -12, spear: -18, hammer: 12 } as const;
+const PRESET_VISUALS = {
+  sword: { appearanceId: 'actor_2_1', weaponId: 'arming_sword', gripMode: 'one_hand' },
+  axe: { appearanceId: 'actor_1_1', weaponId: 'axe', gripMode: 'two_hand_grip' },
+  shield: { appearanceId: 'actor_2_4', weaponId: 'short_sword', gripMode: 'one_hand' },
+  gladiator: { appearanceId: 'actor_2_7', weaponId: 'estoc', gripMode: 'one_hand' },
+  spear: { appearanceId: 'actor_2_1', weaponId: 'spear', gripMode: 'fixed_two_hand' },
+  hammer: { appearanceId: 'actor_3_6', weaponId: 'war_hammer', gripMode: 'one_hand' },
+} as const satisfies Record<UnitKind, { appearanceId: AppearanceId; weaponId: string; gripMode: VisualGrip }>;
+const hasRig = (unit: Unit): boolean => !unit.profile || hasWeaponVisual(unit.profile.weaponId);
 
 export class BattleScene extends Phaser.Scene {
   private readonly battle: Battle;
@@ -61,7 +73,7 @@ export class BattleScene extends Phaser.Scene {
     this.base(DEMO.enemyBaseX, 0xe88a72, this.battle.enemyHp / DEMO.baseHp);
 
     const livingIds = new Set(this.battle.units.map(unit => unit.id));
-    const visualIds = new Set(this.battle.units.filter(unit => unit.profile && hasWeaponVisual(unit.profile.weaponId)).map(unit => unit.id));
+    const visualIds = new Set(this.battle.units.filter(hasRig).map(unit => unit.id));
     for (const [id, rig] of this.visualRigs) {
       if (!visualIds.has(id)) { rig.destroy(); this.visualRigs.delete(id); }
     }
@@ -75,36 +87,27 @@ export class BattleScene extends Phaser.Scene {
       // Visual offset only: combat still uses the shared lane coordinate.
       const offset = DRAW_Y[unit.kind];
       const bob = Math.sin(this.battle.elapsed * 10 + unit.id) * 1.5 + offset;
-      const mapped = unit.profile && hasWeaponVisual(unit.profile.weaponId);
       g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
-      if (mapped && unit.profile) {
+      if (visualIds.has(unit.id)) {
+        const { weaponId, gripMode, appearanceId } = unit.profile ?? PRESET_VISUALS[unit.kind];
+        const windup = unit.profile?.windup ?? (unit.kind === 'axe' || unit.kind === 'hammer' ? TEMP_R1D.firstHit[unit.kind] : 0);
+        // A preset shield is decorative. The HUD reads only actual barrier HP.
+        const showShield = unit.profile ? (unit.shieldHp ?? 0) > 0 : unit.kind === 'shield';
         let rig = this.visualRigs.get(unit.id);
         if (!rig) { rig = new WeaponRig(this, unit.x, 280 + offset, .65); this.visualRigs.set(unit.id, rig); }
         let frame: number | null = null;
         // Presentation observes the existing hit/windup clock; never schedules hits.
         if (unit.engaged) {
           if (unit.flash > 0) frame = 2;
-          else if (unit.attackIn <= Math.max(.12, unit.profile.windup)) frame = unit.attackIn < .10 ? 1 : 0;
+          else if (unit.attackIn <= Math.max(.12, windup)) frame = unit.attackIn < .10 ? 1 : 0;
         }
-        const pose = visualPose(unit.profile.weaponId, unit.profile.gripMode, this.battle.elapsed * 1000, frame, false, unit.profile.appearanceId);
+        const pose = visualPose(weaponId, gripMode, this.battle.elapsed * 1000, frame, false, appearanceId);
         rig.root.setPosition(unit.x, 280 + offset);
-        rig.setPose(unit.profile.weaponId, unit.profile.gripMode, pose, friendly ? 'right' : 'left',
-          unit.shieldHp ?? 0, unit.side, unit.profile.appearanceId, unit.profile.build.equipment);
-      } else {
-      g.lineStyle(2, color).strokeEllipse(unit.x, 282 + offset, 30, 8);
-      g.fillStyle(unit.flash > 0 ? 0xffefc6 : color);
-      switch (unit.kind) {
-        case 'sword': g.fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3); break;
-        case 'axe': g.fillPoints([{ x: unit.x, y: 241 + bob }, { x: unit.x + 11, y: 258 + offset }, { x: unit.x, y: 277 + offset }, { x: unit.x - 11, y: 258 + offset }], true); break;
-        case 'shield': g.fillCircle(unit.x, 259 + bob, 12); break;
-        case 'gladiator': g.fillTriangle(unit.x, 244 + bob, unit.x - 10, 275 + offset, unit.x + 10, 275 + offset); break;
-        case 'spear': g.fillRoundedRect(unit.x - 7, 246 + bob, 14, 30, 2); break;
-        case 'hammer': g.fillRoundedRect(unit.x - 11, 246 + bob, 22, 30, 2); break;
-      }
-      g.fillStyle(0xe9f3dd).fillCircle(unit.x, 239 + bob, 7);
-      g.lineStyle(unit.flash > 0 ? 4 : 2, 0xf8dfaa);
-      if (unit.profile) {
-        // Five family placeholders share the same combat model; no source passive is implied.
+        rig.setPose(weaponId, gripMode, pose, friendly ? 'right' : 'left', showShield, unit.side, appearanceId, unit.profile?.build.equipment);
+      } else if (unit.profile) {
+        g.lineStyle(2, color).strokeEllipse(unit.x, 282 + offset, 30, 8);
+        g.fillStyle(unit.flash > 0 ? 0xffefc6 : color).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
+        g.fillStyle(0xe9f3dd).fillCircle(unit.x, 239 + bob, 7);
         const family = unit.profile.family;
         const reach = unit.flash > 0 ? unit.attackRange : Math.min(unit.attackRange, 24);
         const tipX = unit.x + direction * reach;
@@ -114,18 +117,9 @@ export class BattleScene extends Phaser.Scene {
         if (family === 'one_hand_blunt') g.fillStyle(0xd6c9a8).fillRect(tipX - 7, 227 + bob, 14, 10);
         if (family === 'polearm') g.fillStyle(0xf8dfaa).fillTriangle(tipX, 253 + bob, tipX - direction * 8, 249 + bob, tipX - direction * 8, 257 + bob);
         if ((unit.shieldHp ?? 0) > 0) g.fillStyle(0x94cbee).fillRoundedRect(unit.x - direction * 13 - 5, 248 + bob, 10, 23, 3);
-      } else if (unit.kind === 'spear') {
-        const tipX = unit.x + direction * (unit.attackRange - 6);
-        g.lineBetween(unit.x + direction * 7, 257 + bob, tipX, 245 + bob);
-        g.fillStyle(0xf8dfaa).fillTriangle(tipX, 245 + bob, tipX - direction * 8, 241 + bob, tipX - direction * 8, 249 + bob);
-      } else g.lineBetween(unit.x + direction * 8, 257 + bob, unit.x + direction * (unit.flash > 0 ? 31 : 19), 233 + bob);
-      if (unit.kind === 'axe') g.fillStyle(color).fillRect(unit.x + direction * 19 - 6, 232 + bob, 12, 9);
-      if (unit.kind === 'hammer') {
-        g.fillStyle(0xd6c9a8).fillRect(unit.x + direction * 19 - 9, 228 + bob, 18, 12);
-        if (unit.flash > 0) g.lineStyle(2, color, 0.6).strokeCircle(unit.x + direction * unit.attackRange, 261 + offset, 14);
       }
-      if (unit.kind === 'shield') g.fillStyle(0xc1cbb2).fillRoundedRect(unit.x + direction * 13 - 5, 248 + bob, 10, 23, 3);
-      if (unit.kind === 'gladiator') g.lineBetween(unit.x - direction * 8, 257 + bob, unit.x - direction * 19, 237 + bob);
+      if (!unit.profile && unit.kind === 'hammer' && unit.flash > 0) {
+        g.lineStyle(2, color, 0.6).strokeCircle(unit.x + direction * unit.attackRange, 261 + offset, 14);
       }
       let label = this.unitLabels.get(unit.id);
       if (!label) {
@@ -165,7 +159,7 @@ export class BattleScene extends Phaser.Scene {
       const id = Math.min(...group.map(u => u.id)), leader = group.find(u => u.id === id)!, label = this.unitLabels.get(id)!;
       const friendly = leader.side === 'friendly', color = friendly ? 0x76dec3 : 0xf09b84;
       const marks = new Set(group.map(u => u.profile?.mark ?? TEMP_R1D_UNITS[u.kind].mark));
-      const fallback = group.some(u => !u.profile || !hasWeaponVisual(u.profile.weaponId));
+      const fallback = group.some(unit => !hasRig(unit));
       const text = `${friendly ? 'TA' : 'BOT'}${marks.size === 1 ? '·' + [...marks][0] : ''}${group.length > 1 ? ' ×' + group.length : ''}${fallback ? ' ◇' : ''}`;
       label.setText(text).setScale(1 / zoom).setColor(friendly ? '#9eefd6' : '#ffc0a9');
       const half = label.width / 2, worldX = group.reduce((sum, u) => sum + u.x, 0) / group.length;

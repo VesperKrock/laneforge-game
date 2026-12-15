@@ -1,10 +1,18 @@
 # Roadmap LaneForge — Modular Unit + Weapon System
 
-## R4A + R4A.1 + R4A.2 — bản thử được duyệt có điều kiện
+## R4B + R4C + R4D — RELEASE ACCEPTANCE
+
+Ba ải PvE dùng đội hình Bot riêng, mỗi ải năm slot cố định kết hợp preset và custom có trang bị. Solo vẫn dùng đội hình mirror. Xưởng tiếp tục quản lý năm slot Player. Hai phe dùng cùng luật mua quân và chiến đấu. R3 thẻ tiếp tục tạm hoãn.
+
+Đột Kích mở sẵn. Thắng ải đang mở để mở ải kế tiếp, với tiến trình lưu trên trình duyệt. Sáu quân preset dùng lại sprite actor và vũ khí trong combat. Khiên preset là hình trang trí. Bardiche tiếp tục OPEN_ART.
+
+Final QA đạt 211/211 trong từng lượt 1 và 2 workers. R4D kiểm tra lại công bằng với preset, quân nhanh, đội Khiên–hỗ trợ và đội nặng/AOE. Cả ba ải có đường thắng hợp lệ trên hai lịch bước mô phỏng. Kết quả đủ cho nghiệm thu PvE hiện tại và giữ bộ chỉ số đã duyệt. Cân bằng dài hạn, QA điện thoại thật và hình chồng khi quân dồn cụm còn mở.
+
+## R4A + R4A.1 + R4A.2 — PUBLIC `a5206de4bd1ac4dede54bbb55f0a7694f61f3de0`
 
 Owner ưu tiên PvE trước R3 thẻ. Đột Kích (KHÓ) ép nhịp, Phòng Tuyến (KHÓ) giữ tuyến rồi phản công, Chỉ Huy (KHÓ+) chọn quân theo đối thủ thực tế. Bot dùng cùng năm slot đã áp dụng và cùng luật Vàng, CD, triệu hồi với Player. Solo là mặc định.
 
-Chỉ Huy dùng một hạn 5 giây tính từ lần đầu bỏ qua lượt mua hợp lệ để dành Vàng. Khi đổi quân dự định mua, hạn cũ vẫn áp dụng. Targeted QA đã qua. Phát hành phụ thuộc vào full regression và Security Gate. R4B đội hình riêng cho Bot là đề xuất. Sprite Bardiche và QA điện thoại thật còn mở.
+Chỉ Huy dùng một hạn 5 giây tính từ lần đầu bỏ qua lượt mua hợp lệ để dành Vàng. Khi đổi quân dự định mua, hạn cũ vẫn áp dụng. Sprite Bardiche và QA điện thoại thật còn mở.
 
 ## R2W5 + R2BAL1 — bản thử được duyệt có điều kiện
 
@@ -42,7 +50,8 @@ Mặc định vẫn là sáu preset R1D, chọn năm loại khác nhau làm đ�
 | R2D — PUBLISHED | Giáp/phụ kiện cộng chỉ số; không có DEF/MDEF/STR/KG | Baseline đã phát hành như trên; giữ nguyên số TEMP_R2D trong DECISIONS.md |
 | R2W1 — VISUAL INTEGRATION | Short Sword, Axe, Spear, War Hammer dùng sprite thật; 19 active còn lại và preset dùng fallback hình học; giáp/phụ kiện vẫn là placeholder | Full regression 1 và 2 workers; QA desktop/mobile 390×844, hai phe, rig lifecycle; exact asset hashes; Gate source/index/dist và audit trước phát hành |
 | R3 — DEFERRED | Thẻ hỗ trợ, nội tại/modifier/xung đột | Owner ưu tiên PvE trước thẻ |
-| R4A–R4A.2 — RELEASE CANDIDATE | Ba thử thách PvE KHÓ/KHÓ+, dùng cùng năm build Player/Bot | Targeted QA đạt, phát hành có điều kiện |
+| R4A–R4A.2 — PUBLIC | Ba thử thách PvE KHÓ/KHÓ+, dùng cùng năm build Player/Bot | Phát hành tại `a5206de4bd1ac4dede54bbb55f0a7694f61f3de0` |
+| R4D — ACCEPTED | Nghiệm thu công bằng và đường thắng của ba ải PvE | Kế thừa 211/211 × 2 lượt trên cùng byte của mã chạy và test |
 | R5 — PROPOSED | Mobile QA: touch, hiệu năng, Android/iOS | Kiểm thử thiết bị thật, pin, ổn định; QA trình duyệt mobile không đồng nghĩa đã có ứng dụng điện thoại |
 | R6 — PROPOSED | Nội dung, QA và phát hành thương mại | Phạm vi, tiêu chí phát hành và quy trình cửa hàng được Owner duyệt riêng |
 | Nhánh tương lai — OPEN | Xích, cung/nỏ, phép; projectile và tương tác đặc biệt | Duyệt cơ chế riêng trước khi chuyển từ catalogue sang gameplay |
