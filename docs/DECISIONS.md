@@ -208,6 +208,12 @@ Security Gate `PASS_HEURISTIC`: 26 candidate / 26 tracked / 17 ignore checks / 0
 - Chỉ Huy bắt đầu hạn 5 giây từ lần đầu bỏ lượt mua hợp lệ để dành Vàng. Đổi mục tiêu dùng cùng hạn. Khi bị áp sát hoặc nhịp tới có thể qua hạn, Bot chọn quân hợp lệ ngay nếu có. Repro local trên hai lịch bước giảm từ 6,74–6,76 xuống 4,493–4,50 giây.
 - Bằng chứng local có đường thắng bằng phản công trên cả ba ải. Mẫu custom và preset cho thấy đánh đổi theo vai trò. Giữ HP lõi custom 60 và các thông số R2BAL1. Cân bằng dài hạn và điện thoại thật còn mở.
 
+## R3 Preview 18/72 — Tabs, Solo Mirror và đội Bot PvE
+
+- **Luật đã thống nhất** gồm giao diện Chơi ba tab, Phân tích toàn trang, Solo cùng năm build hoàn chỉnh, ba roster PvE độc lập, giữ tiến trình mở ải và dùng cùng luật trang bị, Vàng, hồi chiêu, sát thương. Chơi lại tái dùng seed và đội Bot của lượt đó. Sốc nhiệt chỉ bật trong fixture kiểm thử.
+- **TEMP** gồm bốn tổ hợp roster một ải, các giá trị thử nghiệm của 18 thẻ và mọi đánh giá sức mạnh giữa roster. `BALANCE_HOLD` giữ nguyên.
+- **OPEN** gồm hạng và ánh xạ món, 54 thẻ ngoài R3 Preview, cân bằng chính thức và điều kiện phát hành R3 Complete 72/72. Owner đã duyệt phát hành R3 Preview để chơi thử.
+
 ## OPEN / PROPOSED
 
 | ID | Cần chốt | Hiện trạng |

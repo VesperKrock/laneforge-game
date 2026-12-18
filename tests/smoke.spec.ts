@@ -1170,11 +1170,18 @@ function observe(page: Page): string[] {
   return errors;
 }
 
+async function gotoAnalysis(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem('laneforge.ui-mode', 'dev'));
+  await page.goto('./');
+}
+
 test.use({hasTouch:true});
 
 test('production UI: two real economies, five player slots, five read-only bot slots and observable bot choices',async({page})=>{
-  const errors=observe(page);await page.goto('./');
+  const errors=observe(page);
+  await gotoAnalysis(page);
   const player=page.locator('#player-slots .slot'),bot=page.locator('#bot-slots .slot');
+  await expect(page.locator('#bot-slots')).toBeVisible();
   await expect(page.locator('#battle-mode')).toHaveValue('solo');
   await expect(page.locator('#player-hp')).toHaveText('240 / 240');
   await expect(page.locator('#enemy-hp')).toHaveText('240 / 240');
@@ -1230,7 +1237,7 @@ test('production subpath: selected Warhammer formation fights a continuing bot, 
   const errors=observe(page);
   // Drive real RAF/timers and inputs together; browser load must not change the tested strategy.
   await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
-  await page.goto('./');
+  await gotoAnalysis(page);
   await expect(page.locator('#battlefield canvas')).toBeVisible();
   await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
   await page.clock.runFor(1000); // Settle Phaser's frame smoothing while the battle is still ready.
@@ -1268,7 +1275,7 @@ test('production subpath: selected Warhammer formation fights a continuing bot, 
 });
 
 test('production: armory keyboard/touch selection enforces five unique units, locks combat and returns to setup',async({page})=>{
-  const errors=observe(page);await page.setViewportSize({width:390,height:844});await page.goto('./');
+  const errors=observe(page);await page.setViewportSize({width:390,height:844});await gotoAnalysis(page);
   const choices=page.locator('#armory-choices button');
   const hammer=page.locator('#armory-choices [data-kind="hammer"]');
   const gladiator=page.locator('#armory-choices [data-kind="gladiator"]');
@@ -1303,7 +1310,7 @@ test('production: armory keyboard/touch selection enforces five unique units, lo
 });
 
 test('production: idle defeat, restart and touch summon at 390x844 without overflow or runtime errors',async({page})=>{
-  const errors=observe(page);await page.goto('./');await page.locator('#start').click();
+  const errors=observe(page);await gotoAnalysis(page);await page.locator('#start').click();
   await expect(page.locator('#battle-status')).toHaveAttribute('data-phase','lost',{timeout:20000});
   await expect(page.locator('#player-hp')).toHaveText('0 / 240');
   await page.setViewportSize({width:390,height:844});await page.locator('#start').click();

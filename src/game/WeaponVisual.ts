@@ -30,6 +30,13 @@ import nodachiSource from '../assets/visuals/Katana6.png?url';
 // No compiler, damage, attack interval, range or combat behavior belongs in this module.
 type Point = readonly [number, number];
 export type VisualGrip = 'one_hand' | 'two_hand_grip' | 'fixed_two_hand';
+const ELEMENTAL_TINTS = {
+  burn: { color: '#ff8036', alpha: .44 },
+  freeze: { color: '#62deff', alpha: .50 },
+  paralysis: { color: '#ffd278', alpha: .47 },
+  curse: { color: '#be91f5', alpha: .46 },
+} as const;
+export type ElementalTint = keyof typeof ELEMENTAL_TINTS;
 export interface VisualPose {
   actor: number; weapon: number; hand: Point; pivot: Point; angle: number;
   support?: Point; // Second grip point, in WEAPON frame coordinates, not actor coordinates.
@@ -254,6 +261,24 @@ function drawAccessory(front: Phaser.GameObjects.Graphics, accessory: string | n
   }
 }
 
+function tintedActorFrame(textures: Phaser.Textures.TextureManager, actor: string, name: string, status: ElementalTint): string {
+  const key = `${actor}-${name}-${status}`;
+  if (textures.exists(key)) return key;
+  // Phaser's Canvas renderer does not apply sprite tint. Cache one composite per pose and tint.
+  const frame = textures.getFrame(actor, name);
+  const texture = textures.createCanvas(key, frame.cutWidth, frame.cutHeight)!;
+  const context = texture.getContext();
+  context.drawImage(frame.source.image as HTMLImageElement, frame.cutX, frame.cutY, frame.cutWidth, frame.cutHeight,
+    0, 0, frame.cutWidth, frame.cutHeight);
+  context.save();
+  context.globalCompositeOperation = 'source-atop';
+  context.globalAlpha = ELEMENTAL_TINTS[status].alpha;
+  context.fillStyle = ELEMENTAL_TINTS[status].color;
+  context.fillRect(0, 0, frame.cutWidth, frame.cutHeight);
+  context.restore();
+  return key;
+}
+
 export class WeaponRig {
   readonly root: Phaser.GameObjects.Container;
   private readonly actor: Phaser.GameObjects.Image;
@@ -289,7 +314,7 @@ export class WeaponRig {
     this.root.add([this.team, this.rearArmor, this.weapon, this.actor, this.equipmentFront, this.mainHand, this.supportHand, this.shield]);
   }
   setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', showShield = false, side?: 'friendly' | 'enemy',
-    appearanceId: AppearanceId = DEFAULT_APPEARANCE, equipment?: VisualEquipment): void {
+    appearanceId: AppearanceId = DEFAULT_APPEARANCE, equipment?: VisualEquipment, status?: ElementalTint): void {
     const v = WEAPON_VISUALS[id];
     const c = CHARACTER_VISUALS[appearanceId];
     const armor = equipment?.armor ?? null, accessory = equipment?.accessory ?? null;
@@ -306,7 +331,10 @@ export class WeaponRig {
     const scale = pose.scale ?? v.scale;
     this.weaponId = id; this.pose = pose; this.grip = grip; this.facing = facing;
     this.root.setScale(facing === c.nativeFacing ? this.size : -this.size, this.size);
-    this.actor.setTexture(c.texture, `a${pose.actor}`).setPosition(-c.origin[0] + c.offset[0], -c.origin[1] + c.offset[1]).setScale(c.scale);
+    const actorFrame = `a${pose.actor}`;
+    const actorTexture = status ? tintedActorFrame(this.root.scene.textures, c.texture, actorFrame, status) : c.texture;
+    this.actor.setTexture(actorTexture, status ? undefined : actorFrame)
+      .setPosition(-c.origin[0] + c.offset[0], -c.origin[1] + c.offset[1]).setScale(c.scale);
     this.mainHand.setTexture(c.texture, 'grip').setScale(c.gripScale);
     this.supportHand.setTexture(c.texture, 'grip').setScale(c.gripScale);
     const x = pose.hand[0] - c.origin[0], y = pose.hand[1] - c.origin[1];

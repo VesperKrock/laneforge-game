@@ -47,6 +47,28 @@ const publicAssets = [
   { path: 'src/assets/visuals/ExSword4.png', stem: 'ExSword4', bytes: 19238, width: 288, height: 64, sha256: '1ce04c708db6529d2c3b9bf9173acc7a78170cd47f6977f48e3d22cf193619df' },
   { path: 'src/assets/visuals/ExSword6.png', stem: 'ExSword6', bytes: 18957, width: 288, height: 64, sha256: 'c7bcfea4aa402f4c8cefe1376cc96d267983b04cc16a8fba8bb5c81e426182ef' },
   { path: 'src/assets/visuals/Katana6.png', stem: 'Katana6', bytes: 19219, width: 288, height: 64, sha256: 'e198d5113af861ff105c226ee34a946dd0641148608da959075c8d0b9e5cdbb6' },
+  // R3 Visual V2: three Owner-supplied illustrations resized for the local library.
+  { path: 'src/assets/cards/card-040-chan-dong.png', stem: 'card-040-chan-dong', bytes: 455705, width: 448, height: 448, sha256: 'fbf1824a78fdeb6779136d52eabe748ed2cd48981a95b6e183a181b57fee67bc' },
+  { path: 'src/assets/cards/card-041-hap-huyet.png', stem: 'card-041-hap-huyet', bytes: 390597, width: 448, height: 448, sha256: '84756901319281a6cb8d6313a4007fdb4bb1593487e9215df85de06f1da7d3e5' },
+  { path: 'src/assets/cards/card-057-tai-tao.png', stem: 'card-057-tai-tao', bytes: 418609, width: 448, height: 448, sha256: 'df04f2a1458a0b8de08f27fcccb111a832bb118deb7719fc8fd4c87b24ce50dc' },
+  // R3 Visual Batch A: five Owner-supplied elemental illustrations.
+  { path: 'src/assets/cards/card-020-yem-phep-lua.png', stem: 'card-020-yem-phep-lua', bytes: 424681, width: 448, height: 448, sha256: '5fb6dbfb27fb0c9d02cf6d381b328279e8b34b2bb96f104d4c5afa7e86c844e2' },
+  { path: 'src/assets/cards/card-021-yem-phep-bang.png', stem: 'card-021-yem-phep-bang', bytes: 387797, width: 448, height: 448, sha256: '9ab4d8ba734358f1654f61d1f810f29d1ff47aef160dda4da8106464cf4dbbb6' },
+  { path: 'src/assets/cards/card-022-yem-phep-dien.png', stem: 'card-022-yem-phep-dien', bytes: 398879, width: 448, height: 448, sha256: '0cf435b41d2bd337231db6e79772718f23c06059846eea019917c269016d66a7' },
+  { path: 'src/assets/cards/card-023-yem-phep-anh-sang.png', stem: 'card-023-yem-phep-anh-sang', bytes: 414836, width: 448, height: 448, sha256: '84a2e5e219f36130059c393db5df08a2de8015cca5226514deaf09b4208f30d8' },
+  { path: 'src/assets/cards/card-024-yem-phep-bong-toi.png', stem: 'card-024-yem-phep-bong-toi', bytes: 387641, width: 448, height: 448, sha256: '9aebc86e7243cdf7007412817c9543691ba0237bbfe7799ffd187ebe7617ce0e' },
+  // R3 Visual Batch B: five Owner-supplied armor resistance illustrations.
+  { path: 'src/assets/cards/card-048-khang-phep-lua-giap.png', stem: 'card-048-khang-phep-lua-giap', bytes: 492493, width: 448, height: 448, sha256: '40c9efc368854b1fca7b64b7053ca9233c62eec1037d45d2ec623bc05738f234' },
+  { path: 'src/assets/cards/card-049-khang-phep-bang-giap.png', stem: 'card-049-khang-phep-bang-giap', bytes: 492133, width: 448, height: 448, sha256: '81c88d7e749e0ed7041b809cfcba7747b8e5785dfa017e4d60003776ffe51fc5' },
+  { path: 'src/assets/cards/card-050-khang-phep-dien-giap.png', stem: 'card-050-khang-phep-dien-giap', bytes: 491854, width: 448, height: 448, sha256: 'e27d5ea9bb21f9c8b234947bc33680ec936350316f0a9490b739ffd1e4f5da59' },
+  { path: 'src/assets/cards/card-051-khang-phep-anh-sang-giap.png', stem: 'card-051-khang-phep-anh-sang-giap', bytes: 469658, width: 448, height: 448, sha256: 'df6672439c060d62c585b3b60603a78068d214e8f533b776ae4264204539fdcc' },
+  { path: 'src/assets/cards/card-052-khang-phep-bong-toi-giap.png', stem: 'card-052-khang-phep-bong-toi-giap', bytes: 505891, width: 448, height: 448, sha256: '1a157cfcef93977be845f18d6bf9749c9926da5df881311a5ad01677c97e680c' },
+  // R3 Visual Batch C: exact card artwork bytes and digests.
+  { path: 'src/assets/cards/card-060-khang-phep-lua-phu-kien.png', stem: 'card-060-khang-phep-lua-phu-kien', bytes: 481048, width: 448, height: 448, sha256: '0c3e555194588be2303c14bd56cdf9f670ab00e3c9fb79289f3756e4f530bf32' },
+  { path: 'src/assets/cards/card-061-khang-phep-bang-phu-kien.png', stem: 'card-061-khang-phep-bang-phu-kien', bytes: 493505, width: 448, height: 448, sha256: '268c6d44cfbb0d4a03d08cc45e1885dfa4298ddc5d06dfabdc37cb5e08571fd5' },
+  { path: 'src/assets/cards/card-062-khang-phep-dien-phu-kien.png', stem: 'card-062-khang-phep-dien-phu-kien', bytes: 440945, width: 448, height: 448, sha256: 'aeca63277df6c02f85bab5b0920b1db89e42fec3fbe4f6f9a7560330e0a8879d' },
+  { path: 'src/assets/cards/card-063-khang-phep-anh-sang-phu-kien.png', stem: 'card-063-khang-phep-anh-sang-phu-kien', bytes: 448057, width: 448, height: 448, sha256: '7488ea73e3a9fa8f988be67ba5b89d5e4eb8d6e49dde0f73edfad058f3ac3c77' },
+  { path: 'src/assets/cards/card-064-khang-phep-bong-toi-phu-kien.png', stem: 'card-064-khang-phep-bong-toi-phu-kien', bytes: 493463, width: 448, height: 448, sha256: '9d5f6ba25b5ca36523600ee89a2f5fffa03f1c4484abe166fe9baa209a166fb1' },
 ];
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 process.chdir(root);

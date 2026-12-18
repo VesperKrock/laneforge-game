@@ -8,6 +8,156 @@ export const TEMP_R2A_CORE = Object.freeze({ id: 'infantry_demo', name: 'Bộ Bi
 export const TEMP_R2A_SHIELD = Object.freeze({ id: 'demo_shield', hp: 30, cost: 10 });
 export const TEMP_R2A_TWO_HAND_MULTIPLIER = 1.30;
 
+// Excel supplies the identity. The effect values and surcharge are prototype settings.
+export const TEMP_R3A = Object.freeze({
+  id: 'shockwave_40', sourceStt: 40, name: 'Chấn động', sourceRank: 'Cực Phẩm', sourceType: 'Vũ khí',
+  splash: Object.freeze({ damage: 4, radius: 32 }), extraCost: 12, extraCooldown: .5,
+} as const);
+
+// Excel names the effect and its interval; HP and surcharges are R3C settings.
+export const TEMP_R3C = Object.freeze({
+  id: 'regeneration_57', sourceStt: 57, name: 'Tái tạo', sourceRank: 'Cực Phẩm', sourceType: 'Giáp',
+  sourceEffect: 'Hồi 1 phần hp mỗi 3 giây',
+  regeneration: Object.freeze({ hp: 6, interval: 3 }), extraCost: 8, extraCooldown: .3,
+} as const);
+
+// The workbook supplies only the concept; attribution and prices belong to this trial.
+export const TEMP_R3D = Object.freeze({
+  id: 'lifesteal_41', sourceStt: 41, name: 'Hấp huyết', sourceRank: 'Cực Phẩm', sourceType: 'Vũ khí',
+  sourceEffect: 'Hồi máu bằng 1 phần sát thương đã gây ra ',
+  lifestealPercent: 20, extraCost: 10, extraCooldown: .3,
+} as const);
+
+export type Element = 'fire' | 'ice' | 'electric' | 'light' | 'dark';
+
+// TEMP_R3F: Excel supplies the card identities and intent, not these tuning values.
+export const TEMP_R3F = Object.freeze({
+  fire: Object.freeze({ damage: 3, chance: 20, burnDamage: 1, interval: 1, duration: 3 }),
+  ice: Object.freeze({ damage: 2, chance: 15, duration: .4 }),
+  armor: Object.freeze({ damageReduction: 25, chanceReduction: 50, extraCost: 6, extraCooldown: .2 }),
+  accessory: Object.freeze({ damageReduction: 15, chanceReduction: 35, extraCost: 5, extraCooldown: .2 }),
+  enchant: Object.freeze({ extraCost: 10, extraCooldown: .3,
+    weapons: Object.freeze(['mace', 'club', 'arming_sword']) }),
+});
+// TEMP_R3G: damage, timers and semantics are trial hypotheses, separate from the Excel wording.
+export const TEMP_R3G = Object.freeze({
+  electric: Object.freeze({ damage: 2, chance: 15, duration: .25 }),
+  light: Object.freeze({ damage: 2, chance: 0, regeneration: Object.freeze({ hp: 2, interval: 3 }) }),
+  dark: Object.freeze({ damage: 2, chance: 15, duration: 2 }),
+  enchant: TEMP_R3F.enchant,
+  armor: TEMP_R3F.armor,
+  accessory: TEMP_R3F.accessory,
+});
+export const TEMP_R3_ALIGN = Object.freeze({
+  curseHealReduction: 10,
+  resistanceAggregation: 'additive',
+});
+export const HP_REGEN_INTERVAL = 3;
+export const RESISTANCE_CAP = 80;
+export const ELEMENT_RULES = Object.freeze({
+  fire: TEMP_R3F.fire, ice: TEMP_R3F.ice, electric: TEMP_R3G.electric, light: TEMP_R3G.light, dark: TEMP_R3G.dark,
+});
+export const ELEMENT_LABEL = Object.freeze({ fire: 'Lửa', ice: 'Băng', electric: 'Điện', light: 'Ánh sáng', dark: 'Bóng tối' });
+const ELEMENT_STATUS_LABEL = { fire: 'thiêu đốt', ice: 'đóng băng', electric: 'tê liệt', light: '', dark: 'nguyền rủa' } as const;
+const ELEMENT_STATUS_DESCRIPTION = {
+  fire: `${TEMP_R3F.fire.chance}% thêm một stack thiêu đốt ${TEMP_R3F.fire.burnDamage} HP thân mỗi ${TEMP_R3F.fire.interval}s trong ${TEMP_R3F.fire.duration}s.`,
+  ice: `${TEMP_R3F.ice.chance}% đóng băng ${TEMP_R3F.ice.duration}s.`,
+  electric: `${TEMP_R3G.electric.chance}% tê liệt ${TEMP_R3G.electric.duration}s, dừng di chuyển và tạm dừng đồng hồ đánh.`,
+  light: `Tự hồi ${TEMP_R3G.light.regeneration.hp} HP thân mỗi ${TEMP_R3G.light.regeneration.interval}s từ lúc triệu hồi.`,
+  dark: `${TEMP_R3G.dark.chance}% nguyền rủa ${TEMP_R3G.dark.duration}s. TEMP_R3_ALIGN · Giảm ${TEMP_R3_ALIGN.curseHealReduction}% mọi hồi HP.`,
+} as const;
+const elementTrial = (element: Element) => element === 'fire' || element === 'ice' ? 'TEMP_R3F' : 'TEMP_R3G';
+
+function enchantCard<const I extends string>(id: I, sourceStt: number, element: Element, sourceEffect: string) {
+  const { extraCost, extraCooldown, weapons } = TEMP_R3G.enchant;
+  return Object.freeze({
+    kind: 'enchant',
+    definition: Object.freeze({ id, sourceStt, name: `Yểm phép (${ELEMENT_LABEL[element]})`,
+      sourceRank: 'Siêu hiếm', sourceType: 'Vũ khí', sourceEffect, element, extraCost, extraCooldown }),
+    equipment: Object.freeze({ kind: 'weapon', ids: weapons, oneHandOnly: true }),
+    incompatible: 'Yểm phép cần Club, Mace hoặc Arming Sword.',
+    draftRemoval: 'Đã bỏ Yểm phép khỏi nháp vì vũ khí không tương thích.',
+    description: `${elementTrial(element)} · Đòn lên lính địch thêm ${ELEMENT_RULES[element].damage} sát thương phép ${ELEMENT_LABEL[element]}. ${ELEMENT_STATUS_DESCRIPTION[element]}`,
+  } as const);
+}
+
+function resistanceCard<const I extends string>(id: I, sourceStt: number, element: Element, slot: 'armor' | 'accessory', sourceEffect: string) {
+  const { damageReduction, extraCost, extraCooldown } = TEMP_R3G[slot];
+  const chanceReduction = element === 'light' ? 0 : TEMP_R3G[slot].chanceReduction;
+  const statusText = chanceReduction
+    ? ` và giảm tương đối ${chanceReduction}% xác suất bị ${ELEMENT_STATUS_LABEL[element]}`
+    : '. Hiệu ứng tự hồi HP trên quân đối phương vẫn hoạt động';
+  const sourceType = slot === 'armor' ? 'Giáp' : 'Phụ kiện';
+  return Object.freeze({
+    kind: 'resistance',
+    definition: Object.freeze({ id, sourceStt, name: `Kháng phép (${ELEMENT_LABEL[element]})`,
+      sourceRank: 'Siêu hiếm', sourceType, sourceEffect, element, damageReduction, chanceReduction, extraCost, extraCooldown }),
+    equipment: Object.freeze({ kind: slot }),
+    incompatible: `Thẻ Kháng phép này cần ${sourceType} hợp lệ.`,
+    draftRemoval: `Đã bỏ Kháng phép khỏi nháp vì thiếu ${sourceType}.`,
+    description: `${elementTrial(element)} · Giảm ${damageReduction}% sát thương ${ELEMENT_LABEL[element]}${statusText}.`,
+  } as const);
+}
+
+const FIRE_RESIST_SOURCE = 'Kháng 1 phần sát thương lửa, giảm tỉ lệ bị thiêu đốt';
+const ICE_RESIST_SOURCE = 'Kháng 1 phần sát thương băng, giảm tị lệ bị đóng băng';
+const ELECTRIC_RESIST_SOURCE = 'Kháng 1 phần sát thương điện, giảm tỉ lệ bị tê liệt';
+const LIGHT_RESIST_SOURCE = 'kháng 1 phần sát thương ánh sáng';
+const DARK_RESIST_SOURCE = 'kháng 1 phần sát thương bóng tối, giảm tỉ lệ bị nguyền rủa';
+
+// Registry metadata stays outside the compiled snapshot. Order matches the Workshop selector.
+export const SUPPORT_CARDS = Object.freeze([
+  Object.freeze({
+    kind: 'lifesteal', definition: TEMP_R3D,
+    equipment: Object.freeze({ kind: 'weapon', ids: Object.freeze(['mace']), oneHandOnly: false }),
+    incompatible: 'Hấp huyết chỉ gắn cho Mace.',
+    draftRemoval: 'Đã bỏ Hấp huyết khỏi nháp vì thẻ cần Mace.',
+    description: `Hồi HP thân bằng ${TEMP_R3D.lifestealPercent}% sát thương thực lên HP thân lính địch, làm tròn xuống.`,
+  } as const),
+  enchantCard('fire_enchant_20', 20, 'fire', 'Ban cho vũ khí khả năng gây thêm sát thương phép và khả năng thiêu đốt'),
+  enchantCard('ice_enchant_21', 21, 'ice', 'Ban cho vũ khí khả năng gây thêm sát thương phép và khả năng đóng băng'),
+  resistanceCard('fire_armor_48', 48, 'fire', 'armor', FIRE_RESIST_SOURCE),
+  resistanceCard('ice_armor_49', 49, 'ice', 'armor', ICE_RESIST_SOURCE),
+  resistanceCard('fire_accessory_60', 60, 'fire', 'accessory', FIRE_RESIST_SOURCE),
+  resistanceCard('ice_accessory_61', 61, 'ice', 'accessory', ICE_RESIST_SOURCE),
+  enchantCard('electric_enchant_22', 22, 'electric', 'Ban cho vũ khí khả năng gây thêm sát thương phép và khả năng tê lệt'),
+  enchantCard('light_enchant_23', 23, 'light', 'Ban cho vũ khí khả năng gây thêm sát thương Ánh và khả năng tự hồi máu theo thời gian'),
+  enchantCard('dark_enchant_24', 24, 'dark', 'Ban cho vũ khí khả năng gây thêm sát thương Bóng và khả năng nguyền rủa'),
+  resistanceCard('electric_armor_50', 50, 'electric', 'armor', ELECTRIC_RESIST_SOURCE),
+  resistanceCard('light_armor_51', 51, 'light', 'armor', LIGHT_RESIST_SOURCE),
+  resistanceCard('dark_armor_52', 52, 'dark', 'armor', DARK_RESIST_SOURCE),
+  resistanceCard('electric_accessory_62', 62, 'electric', 'accessory', ELECTRIC_RESIST_SOURCE),
+  resistanceCard('light_accessory_63', 63, 'light', 'accessory', LIGHT_RESIST_SOURCE),
+  resistanceCard('dark_accessory_64', 64, 'dark', 'accessory', DARK_RESIST_SOURCE),
+  Object.freeze({
+    kind: 'shockwave', definition: TEMP_R3A,
+    equipment: Object.freeze({ kind: 'weapon', ids: Object.freeze(['club', 'mace', 'morning_star']), oneHandOnly: true }),
+    incompatible: 'Chấn động chỉ gắn cho Club, Mace và Morning Star.',
+    draftRemoval: 'Đã bỏ Chấn động khỏi nháp khi đổi vũ khí.',
+    description: `Lan +${TEMP_R3A.splash.damage} sát thương tới lính địch phụ trong bán kính ${TEMP_R3A.splash.radius} quanh mục tiêu chính.`,
+  } as const),
+  Object.freeze({
+    kind: 'regeneration', definition: TEMP_R3C,
+    equipment: Object.freeze({ kind: 'armor' }),
+    incompatible: 'Tái tạo cần một Giáp hợp lệ.',
+    draftRemoval: 'Đã bỏ Tái tạo khỏi nháp vì thiếu Giáp.',
+    description: `Hồi ${TEMP_R3C.regeneration.hp} HP thân mỗi ${TEMP_R3C.regeneration.interval}s từ khi triệu hồi.`,
+  } as const),
+]);
+type SupportCardEntry = typeof SUPPORT_CARDS[number];
+type SupportCard = SupportCardEntry['definition'];
+export type SupportCardId = SupportCard['id'];
+export const CARD_POSITIONS = ['weapon', 'armor', 'accessory'] as const;
+export type CardPosition = typeof CARD_POSITIONS[number];
+export const SOCKET_CAPACITY = Object.freeze({ 'Thường': 1, 'Hiếm': 1, 'Siêu hiếm': 2, 'Truyền Thuyết': 3 } as const);
+export type EquipmentRarity = keyof typeof SOCKET_CAPACITY;
+export type CardSockets = Readonly<Partial<Record<CardPosition, readonly SupportCardId[]>>>;
+export type EquipmentRarities = Readonly<Partial<Record<CardPosition, EquipmentRarity>>>;
+
+export function findSupportCard(id: unknown): SupportCardEntry | undefined {
+  return typeof id === 'string' ? SUPPORT_CARDS.find(card => card.definition.id === id) : undefined;
+}
+
 export type OffHand = Readonly<{ kind: 'empty' } | { kind: 'shield'; shieldId: string }
   | { kind: 'weapon'; weaponId: string }>;
 // TEMP_R2D: additive experimental equipment; no defense or weight simulation.
@@ -16,6 +166,15 @@ export const TEMP_R2D_ARMORS = Object.freeze([
   Object.freeze({ id: 'chain_armor', name: 'Chain Armor', hp: 18, cost: 6, speed: -6 }),
   Object.freeze({ id: 'heavy_armor', name: 'Heavy Armor', hp: 32, cost: 11, speed: -12 }),
 ]);
+export function supportsCard(card: SupportCardEntry, weapon: WeaponDefinition | undefined, armor: unknown, accessory?: unknown): boolean {
+  const requirement = card.equipment;
+  if (requirement.kind === 'armor') return TEMP_R2D_ARMORS.some(item => item.id === armor);
+  if (requirement.kind === 'accessory') return TEMP_R2D_ACCESSORIES.some(item => item.id === accessory);
+  if (requirement.kind !== 'weapon') return false;
+  return weapon !== undefined && weapon.behavior.kind === 'single_target'
+    && (!requirement.oneHandOnly || weapon.gripClass === 'one_hand') && requirement.ids.includes(weapon.id);
+}
+
 export const TEMP_R2D_ACCESSORIES = Object.freeze([
   Object.freeze({ id: 'vital_charm', name: 'Vital Charm', hp: 12, cost: 4, speed: 0, damage: 0, cooldown: 0 }),
   Object.freeze({ id: 'swift_charm', name: 'Swift Charm', hp: 0, cost: 4, speed: 8, damage: 0, cooldown: 0 }),
@@ -27,8 +186,15 @@ export interface EquipmentLoadout {
   // Omitted fields preserve pre-R2D builds; null explicitly selects no equipment.
   readonly armor?: string | null;
   readonly accessory?: string | null;
+  readonly socketRarity?: EquipmentRarities;
 }
-export interface UnitBuild { readonly coreId: string; readonly appearanceId?: string; readonly equipment: EquipmentLoadout }
+export interface UnitBuild {
+  readonly coreId: string;
+  readonly appearanceId?: string;
+  readonly supportCardId?: SupportCardId;
+  readonly cardSockets?: CardSockets;
+  readonly equipment: EquipmentLoadout;
+}
 export type GripMode = 'one_hand' | 'two_hand_grip' | 'fixed_two_hand';
 export interface CompiledUnitProfile {
   readonly build: UnitBuild;
@@ -53,27 +219,82 @@ export interface CompiledUnitProfile {
   readonly cost: number;
   readonly cooldown: number;
   readonly behavior: CombatBehavior;
+  readonly supportCard?: SupportCard;
+  readonly supportCards?: readonly SupportCard[];
 }
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const hasOnly = (value: Record<string, unknown>, keys: string[]) => Object.getPrototypeOf(value) === Object.prototype
+const hasOnly = (value: Record<string, unknown>, keys: readonly string[]) => Object.getPrototypeOf(value) === Object.prototype
   && Reflect.ownKeys(value).every(key => typeof key === 'string' && keys.includes(key)
     && Object.hasOwn(Object.getOwnPropertyDescriptor(value, key)!, 'value'));
+const equipmentKeys = ['mainHand', 'offHand', 'armor', 'accessory', 'socketRarity'];
+const isEquipmentRarity = (value: unknown): value is EquipmentRarity => typeof value === 'string' && Object.hasOwn(SOCKET_CAPACITY, value);
+// Existing catalog items have no authored rarity. One usable socket is the compatibility fallback.
+export const socketLimit = (rarity?: EquipmentRarity): number => rarity === undefined ? 1 : SOCKET_CAPACITY[rarity];
+
+function readSocketIds(value: unknown, limit: number): unknown[] | undefined {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length > limit
+    || Reflect.ownKeys(value).length !== value.length + 1) return undefined;
+  const descriptors = Array.from({ length: value.length }, (_, i) => Object.getOwnPropertyDescriptor(value, String(i)));
+  if (descriptors.some(descriptor => !descriptor || !Object.hasOwn(descriptor, 'value'))) return undefined;
+  return descriptors.map(descriptor => descriptor!.value);
+}
+
+// Returns legacy cards in their real equipment location without changing old serialized builds.
+export function socketsOf(build: UnitBuild): CardSockets {
+  if (build.cardSockets) return build.cardSockets;
+  const card = findSupportCard(build.supportCardId);
+  return card ? { [card.equipment.kind]: [card.definition.id] } : {};
+}
+
+const NO_SUPPORT_CARDS: readonly SupportCard[] = Object.freeze([]);
+export function profileCards(profile?: CompiledUnitProfile): readonly SupportCard[] {
+  return profile?.supportCards ?? (profile?.supportCard ? [profile.supportCard] : NO_SUPPORT_CARDS);
+}
 
 export function validateBuild(build: unknown): Readonly<{ valid: boolean; errors: readonly string[] }> {
   const errors: string[] = [];
-  const safeBuild = object(build) && hasOnly(build, ['coreId', 'equipment', 'appearanceId']) ? build : undefined;
+  const safeBuild = object(build) && hasOnly(build, ['coreId', 'equipment', 'appearanceId', 'supportCardId', 'cardSockets']) ? build : undefined;
   if (!safeBuild || safeBuild.coreId !== TEMP_R2A_CORE.id) errors.push('Lõi không hợp lệ; R2A chỉ có Bộ Binh demo.');
   if (safeBuild && Object.hasOwn(safeBuild, 'appearanceId') && !isAppearanceId(safeBuild.appearanceId)) errors.push('Ngoại hình không hợp lệ.');
   const equipment = safeBuild?.equipment;
-  if (!object(equipment) || !hasOnly(equipment, ['mainHand', 'offHand', 'armor', 'accessory'])) errors.push('Trang bị không hợp lệ.');
-  const safeEquipment = object(equipment) && hasOnly(equipment, ['mainHand', 'offHand', 'armor', 'accessory']) ? equipment : undefined;
+  const safeEquipment = object(equipment) && hasOnly(equipment, equipmentKeys) ? equipment : undefined;
+  if (!safeEquipment) errors.push('Trang bị không hợp lệ.');
   for (const [key, catalog] of [['armor', TEMP_R2D_ARMORS], ['accessory', TEMP_R2D_ACCESSORIES]] as const) {
     if (safeEquipment && Object.hasOwn(safeEquipment, key) && safeEquipment[key] !== null
       && !catalog.some(item => item.id === safeEquipment[key])) errors.push(`Trang bị ${key} không hợp lệ.`);
   }
   const weapon = safeEquipment ? ACTIVE_WEAPONS.find(item => item.id === safeEquipment.mainHand) : undefined;
   if (!weapon) errors.push(`Tay chính phải là một trong ${ACTIVE_WEAPONS.length} vũ khí đang hoạt động.`);
+  const rarity = safeEquipment?.socketRarity;
+  const safeRarity = object(rarity) && hasOnly(rarity, CARD_POSITIONS) ? rarity : undefined;
+  if (safeEquipment && Object.hasOwn(safeEquipment, 'socketRarity')) {
+    if (!safeRarity || CARD_POSITIONS.some(position => Object.hasOwn(safeRarity, position)
+      && (!isEquipmentRarity(safeRarity[position]) || !(position === 'weapon' ? weapon : safeEquipment[position])))) {
+      errors.push('Hạng ô thẻ phải thuộc món trang bị hiện có.');
+    }
+  }
+  if (safeBuild && Object.hasOwn(safeBuild, 'supportCardId')) {
+    const card = findSupportCard(safeBuild.supportCardId);
+    if (!card) errors.push('Thẻ không hợp lệ.');
+    else if (!supportsCard(card, weapon, safeEquipment?.armor, safeEquipment?.accessory)) errors.push(card.incompatible);
+  }
+  if (safeBuild && Object.hasOwn(safeBuild, 'cardSockets')) {
+    const sockets = safeBuild.cardSockets;
+    if (Object.hasOwn(safeBuild, 'supportCardId') || !object(sockets) || !hasOnly(sockets, CARD_POSITIONS)) {
+      errors.push('Ô thẻ không hợp lệ hoặc trùng định dạng thẻ cũ.');
+    } else for (const position of CARD_POSITIONS) {
+      if (!Object.hasOwn(sockets, position)) continue;
+      const itemRarity = safeRarity?.[position];
+      const ids = readSocketIds(sockets[position], socketLimit(isEquipmentRarity(itemRarity) ? itemRarity : undefined));
+      if (!ids || new Set(ids).size !== ids.length) { errors.push('Ô thẻ vượt giới hạn hoặc trùng thẻ trên cùng món.'); continue; }
+      for (const id of ids) {
+        const card = findSupportCard(id);
+        if (!card || card.equipment.kind !== position) errors.push('Thẻ phải đúng loại trang bị.');
+        else if (!supportsCard(card, weapon, safeEquipment?.armor, safeEquipment?.accessory)) errors.push(card.incompatible);
+      }
+    }
+  }
   const off = safeEquipment?.offHand;
   if (!object(off) || !hasOnly(off, ['kind', 'weaponId', 'shieldId'])) errors.push('Phải chọn tay phụ Trống hoặc Khiên.');
   else if (off.kind === 'weapon') errors.push('Dual wield chưa triển khai.');
@@ -88,6 +309,14 @@ export function compileBuild(build: UnitBuild): CompiledUnitProfile {
   const validation = validateBuild(build);
   if (!validation.valid) throw new RangeError(validation.errors.join(' '));
   const weapon = ACTIVE_WEAPONS.find(item => item.id === build.equipment.mainHand) as WeaponDefinition;
+  const cardId = Object.hasOwn(build, 'supportCardId') ? build.supportCardId : undefined;
+  const supportCard = findSupportCard(cardId)?.definition;
+  const cardSockets = build.cardSockets && Object.freeze(Object.fromEntries(CARD_POSITIONS
+    .filter(position => build.cardSockets![position] !== undefined)
+    .map(position => [position, Object.freeze([...build.cardSockets![position]!])])));
+  const supportCards = cardSockets && Object.freeze(CARD_POSITIONS.flatMap(position =>
+    (cardSockets[position] ?? []).map(id => findSupportCard(id)!.definition)));
+  const cards = supportCards ?? (supportCard ? [supportCard] : NO_SUPPORT_CARDS);
   const shield = build.equipment.offHand.kind === 'shield';
   const gripMode: GripMode = weapon.gripClass !== 'one_hand' ? 'fixed_two_hand'
     : !shield && weapon.canTwoHandGrip ? 'two_hand_grip' : 'one_hand';
@@ -97,10 +326,13 @@ export function compileBuild(build: UnitBuild): CompiledUnitProfile {
   // Whetstone enters the base before grip rounding; core and splash stay separate.
   const weaponDamage = Math.round(weaponBase * (gripMode === 'two_hand_grip' ? TEMP_R2A_TWO_HAND_MULTIPLIER : 1));
   const snapshot: UnitBuild = Object.freeze({ coreId: build.coreId,
+    ...(supportCard ? { supportCardId: supportCard.id } : {}),
+    ...(cardSockets ? { cardSockets } : {}),
     ...(Object.hasOwn(build, 'appearanceId') ? { appearanceId: build.appearanceId } : {}), equipment: Object.freeze({
     mainHand: weapon.id, offHand: Object.freeze({ ...build.equipment.offHand }),
     ...(Object.hasOwn(build.equipment, 'armor') ? { armor: build.equipment.armor } : {}),
     ...(Object.hasOwn(build.equipment, 'accessory') ? { accessory: build.equipment.accessory } : {}),
+    ...(build.equipment.socketRarity ? { socketRarity: Object.freeze({ ...build.equipment.socketRarity }) } : {}),
   }) });
   const source = WEAPON_CATALOG.find(item => item.id === weapon.id)!;
   const behavior = compileCombatBehavior(weapon.behavior);
@@ -114,7 +346,9 @@ export function compileBuild(build: UnitBuild): CompiledUnitProfile {
     damage: TEMP_R2A_CORE.damagePhysical + weaponDamage,
     attackInterval: weapon.attackInterval, windup: weapon.windup, attackRange: weapon.attackRange,
     speed: TEMP_R2A_CORE.speed + (armor?.speed ?? 0) + (accessory?.speed ?? 0),
-    cost: TEMP_R2A_CORE.cost + weapon.cost + (shield ? TEMP_R2A_SHIELD.cost : 0) + (armor?.cost ?? 0) + (accessory?.cost ?? 0),
-    cooldown: Math.round((weapon.cooldown + (accessory?.cooldown ?? 0)) * 1000) / 1000, behavior,
+    cost: TEMP_R2A_CORE.cost + weapon.cost + (shield ? TEMP_R2A_SHIELD.cost : 0) + (armor?.cost ?? 0) + (accessory?.cost ?? 0) + cards.reduce((sum, card) => sum + card.extraCost, 0),
+    cooldown: Math.round((weapon.cooldown + (accessory?.cooldown ?? 0) + cards.reduce((sum, card) => sum + card.extraCooldown, 0)) * 1000) / 1000, behavior,
+    ...(supportCard ? { supportCard } : {}),
+    ...(supportCards?.length ? { supportCards } : {}),
   });
 }

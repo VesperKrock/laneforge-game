@@ -1,11 +1,12 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { Battle, BATTLE_MODES, DEFAULT_LOADOUT, DEMO, TEMP_R1D_UNITS } from '../src/game/Battle';
-import type { BattleMode, Side, Unit, UnitKind } from '../src/game/Battle';
+import { applyControl, Battle, BATTLE_MODES, cappedResistance, DEFAULT_LOADOUT, DEMO, effectiveElement, restoreBodyHp, TEMP_R1D_UNITS, UNIT_KINDS } from '../src/game/Battle';
+import type { BattleMode, CardEffect, Side, Unit, UnitKind } from '../src/game/Battle';
 import { ACTIVE_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
-import { compileBuild, validateBuild, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES } from '../src/game/UnitBuild';
+import { compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
 import type { UnitBuild } from '../src/game/UnitBuild';
 import { APPEARANCES, DEFAULT_APPEARANCE } from '../src/game/Appearance';
 
@@ -136,6 +137,1407 @@ function arena(...units: Unit[]): Battle {
 const frames = [[.01], [1 / 60], [1 / 30], [.05], [.013, .027, .041], [.2]];
 const effectiveDeck = (b: Battle) => Array.from({ length: 5 }, (_, slot) => b.getSlotProfile(slot));
 const state = (b: Battle) => JSON.stringify({ battle: b, deck: effectiveDeck(b), customs: b.loadout.map((_, slot) => b.getCustomProfile(slot)) });
+
+const shockwaveCases = [
+  { weapon: 'club', cost: 34, cooldown: 2.5, damage: 13 },
+  { weapon: 'mace', cost: 42, cooldown: 3.1, damage: 19 },
+  { weapon: 'morning_star', cost: 46, cooldown: 3.7, damage: 24 },
+] as const;
+const withShockwave = (kit: UnitBuild): UnitBuild => ({ ...kit, supportCardId: TEMP_R3A.id });
+const r3Schedules = [[.02], [.013, .027]];
+function shockwaveUnit(side: Side, weapon: string): Unit {
+  const b = new Battle();
+  assert.ok(b.setCustomBuild(0, withShockwave(build(weapon))));
+  b.start();
+  assert.ok(b.summon(side, 0));
+  return b.units[0];
+}
+
+test('R3B card identity, exhaustive weapon eligibility, frozen snapshots and atomic rejects', () => {
+  expect(TEMP_R3A).toEqual({ id: 'shockwave_40', sourceStt: 40, name: 'Chấn động', sourceRank: 'Cực Phẩm', sourceType: 'Vũ khí',
+    splash: { damage: 4, radius: 32 }, extraCost: 12, extraCooldown: .5 });
+  expect(ACTIVE_WEAPONS.filter(w => validateBuild(withShockwave(build(w.id))).valid).map(w => w.id))
+    .toEqual(shockwaveCases.map(row => row.weapon));
+  const plain = equipped('mace', true, 'heavy_armor', 'whetstone');
+  const draft = { ...plain, supportCardId: TEMP_R3A.id };
+  const base = compileBuild(plain);
+  const p = compileBuild(draft);
+  expect(p).toEqual({ ...base, cost: base.cost + 12, cooldown: base.cooldown + .5,
+    build: { ...base.build, supportCardId: TEMP_R3A.id }, supportCard: TEMP_R3A });
+  expect(p.behavior).toBe(SINGLE_TARGET);
+  expect(compileBuild(draft)).toEqual(p);
+  expect(p.supportCard).toBe(TEMP_R3A);
+  for (const object of [p, p.build, p.build.equipment, p.build.equipment.offHand, p.supportCard, TEMP_R3A.splash]) expect(Object.isFrozen(object)).toBe(true);
+  expect(Object.hasOwn(base, 'supportCard')).toBe(false);
+  expect(Object.hasOwn(base.build, 'supportCardId')).toBe(false);
+
+  const accessor = Object.defineProperty({ ...plain }, 'supportCardId', { get: () => { throw new Error('Getter executed'); } });
+  const b = new Battle();
+  expect(b.setCustomBuild(0, draft)).toBe(true);
+  const before = state(b);
+  const invalid = [accessor, Object.assign(Object.create({ supportCardId: TEMP_R3A.id }), plain),
+    ...ACTIVE_WEAPONS.filter(w => !shockwaveCases.some(row => row.weapon === w.id)).map(w => withShockwave(build(w.id))),
+    withShockwave(build('made_up_weapon')), { ...draft, appearanceId: 'made_up_appearance' },
+    withShockwave(equipped('mace', true, 'made_up_armor')), withShockwave(equipped('mace', true, null, 'made_up_accessory')),
+    { ...draft, equipment: { ...draft.equipment, offHand: { kind: 'weapon', weaponId: 'club' } } },
+    { coreId: 'preset', supportCardId: TEMP_R3A.id }, { ...draft, tier: 'Bạc' },
+    { ...draft, equipment: { ...draft.equipment, supportCardId: TEMP_R3A.id } },
+    ...['', 'shockwave_41', 40, [], {}, null, undefined].map(supportCardId => ({ ...plain, supportCardId }))];
+  for (const rejected of invalid) {
+    expect(validateBuild(rejected).valid).toBe(false);
+    expect(b.setCustomBuild(0, rejected)).toBe(false);
+    expect(state(b)).toBe(before);
+  }
+  draft.equipment = build('axe').equipment;
+  expect(b.getCustomProfile(0)).toEqual(p);
+  b.start();
+  expect(b.setCustomBuild(0, plain)).toBe(false);
+});
+
+for (const { weapon, damage, cost, cooldown } of shockwaveCases) {
+  test(`R3B ${weapon} keeps hit timing, with one splash per live secondary at radius 32`, () => {
+    const { windup, attackInterval } = compileBuild(build(weapon));
+    for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) {
+      const enemy = side === 'friendly' ? 'enemy' : 'friendly';
+      const x = (value: number) => side === 'friendly' ? value : 960 - value;
+      const hitTimes: number[][] = [];
+      for (const hasCard of [false, true]) {
+        const attacker = hasCard ? shockwaveUnit(side, weapon) : custom(weapon, false, side);
+        Object.assign(attacker, { id: 0, x: x(466), speed: 0 });
+        const victim = (id: number, position: number, faction: Side = enemy) => ({ ...legacy('shield', faction, id, x(position)), speed: 0, attackIn: 999 });
+        const main = victim(1, 494), inside = victim(2, 518), edge = victim(3, 526), outside = victim(4, 526.000001);
+        const dead = { ...victim(5, 496), hp: 0 }, ally = victim(6, 470, side);
+        const b = arena(attacker, main, inside, edge, outside, dead, ally);
+        const times: number[] = [];
+        for (let tick = 0; tick < 110 && times.length < 2; tick++) {
+          const before = main.hp;
+          b.step(schedule[tick % schedule.length]);
+          if (main.hp !== before) {
+            times.push(b.elapsed);
+            expect(b.cardEffects.events).toEqual(hasCard
+              ? [{ kind: 'shockwave', unitId: 0, side, targetId: 1, x: x(494), secondaryCount: 2 }]
+              : []);
+          }
+        }
+        expect(times).toHaveLength(2);
+        expect(times[0]).toBeGreaterThanOrEqual(windup);
+        expect(times[1] - times[0]).toBeGreaterThanOrEqual(attackInterval - 1e-7);
+        expect([main.hp, inside.hp, edge.hp, outside.hp, dead.hp, ally.hp]).toEqual([150 - 2 * damage, hasCard ? 142 : 150, hasCard ? 142 : 150, 150, 0, 150]);
+        expect(b.hits).toBe(side === 'friendly' ? 2 : 0);
+        expect([b.playerHp, b.enemyHp]).toEqual([240, 240]);
+        hitTimes.push(times);
+      }
+      expect(hitTimes[0]).toEqual(hitTimes[1]);
+
+      const attacker = { ...shockwaveUnit(side, weapon), x: x(822), speed: 0, engaged: true };
+      const deadAtBase = { ...legacy('shield', enemy, 7, x(836)), hp: 0 };
+      const nearAlly = { ...legacy('shield', side, 8, x(822)), speed: 0, attackIn: 999 };
+      const b = arena(attacker, deadAtBase, nearAlly);
+      b.step(schedule[0]);
+      expect(side === 'friendly' ? b.enemyHp : b.playerHp).toBe(240 - damage);
+      expect([nearAlly.hp, deadAtBase.hp]).toEqual([150, 0]);
+
+      const outOfReach = { ...legacy('shield', enemy, 9, x(800)), speed: 0, attackIn: 999 };
+      attacker.x = x(710); attacker.attackIn = 0;
+      const waiting = arena(attacker, outOfReach);
+      waiting.step(schedule[0]);
+      expect([outOfReach.hp, waiting.enemyHp, waiting.playerHp]).toEqual([150, 240, 240]);
+    }
+  });
+
+  test(`R3B ${weapon} simultaneous Chấn động rounds each barrier once and preserves lethal replies`, () => {
+    for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) for (const reverse of [false, true]) {
+      const opponent = side === 'friendly' ? 'enemy' : 'friendly';
+      const x = (value: number) => side === 'friendly' ? value : 960 - value;
+      const first = { ...shockwaveUnit(side, weapon), id: reverse ? 12 : 10, x: x(467), speed: 0, engaged: true, hp: 1 };
+      const second = { ...shockwaveUnit(side, weapon), id: 11, x: x(466), speed: 0, engaged: true };
+      const target = { ...shockwaveUnit(opponent, weapon), id: 20, x: x(494), speed: 0, engaged: true, hp: 19 };
+      const defender = (id: number, barrier: number) => ({ ...custom('mace', true, opponent), id, x: x(520), speed: 0, attackIn: 999, shieldHp: barrier });
+      const full = defender(30, 30), low = defender(31, 6);
+      const units = [first, second, target, full, low];
+      const b = arena(...(reverse ? units.reverse() : units));
+      b.step(schedule[0]);
+      expect([first.hp, second.hp, target.hp]).toEqual([0, 56, 0]);
+      expect([full.shieldHp, full.hp, low.shieldHp, low.hp, low.speed]).toEqual([23, 60, 0, 59, low.profile!.speed + 8]);
+      expect(b.units).not.toContain(first);
+      expect(b.units).not.toContain(target);
+    }
+  });
+
+  test(`R3B ${weapon} pays ${cost} Vàng and ${cooldown}s in Solo and isolates the three PvE rosters`, () => {
+    const kit = withShockwave(build(weapon));
+    const dressed = equipped(weapon, true, 'heavy_armor', 'whetstone');
+    const base = compileBuild(dressed);
+    expect(compileBuild(withShockwave(dressed))).toEqual({ ...base, shieldHp: 30, hp: 92, cost: cost + 26,
+      cooldown: +(cooldown + .2).toFixed(1), supportCard: TEMP_R3A, build: { ...base.build, supportCardId: TEMP_R3A.id } });
+    for (const schedule of r3Schedules) {
+      const b = new Battle();
+      assert.ok(b.setCustomBuild(0, kit));
+      const profile = b.getSlotProfile(0);
+      expect(profile).toMatchObject({ cost, cooldown, damage });
+      assert.ok(b.setCustomBuild(1, kit));
+      expect(b.getSlotProfile(1)).toEqual(profile);
+      expect(b.getSlotProfile(1)).not.toBe(profile);
+      expect(b.getCustomProfile(1)!.build.equipment).not.toBe(b.getCustomProfile(0)!.build.equipment);
+      assert.ok(b.clearCustomBuild(1));
+      expect(b.getSlotProfile(0)).toBe(profile);
+      b.start();
+      for (const side of ['friendly', 'enemy'] as const) {
+        b.gold[side] = cost - 1;
+        expect(b.summon(side, 0)).toBe(false);
+        expect(b.gold[side]).toBe(cost - 1);
+        b.gold[side] = 100;
+        assert.ok(b.summon(side, 0));
+        expect(b.units.at(-1)).toMatchObject({ side, kind: 'sword', sourceSlot: 0, profile, damage, attackInterval: profile.attackInterval });
+        expect(b.units.at(-1)!.profile).toBe(profile);
+        expect([b.gold[side], b.cooldowns[side][0]]).toEqual([100 - cost, cooldown]);
+        expect(b.summon(side, 0)).toBe(false);
+      }
+      b.cooldowns.enemy.fill(20, 1);
+      for (let tick = 0; b.cooldowns.friendly[0] > 0; tick++) b.step(schedule[tick % schedule.length]);
+      const readyGold = b.gold.friendly;
+      assert.ok(b.summon('friendly', 0));
+      expect(b.gold.friendly).toBe(readyGold - cost);
+      expect(b.units.filter(u => u.side === 'friendly' && u.profile === profile)).toHaveLength(2);
+      b.start();
+      expect(b.getSideSlotProfile('enemy', 0)).toBe(profile);
+      expect(b.getSlotProfile(0)).toBe(profile);
+      for (const mode of ['raid', 'line', 'command'] as const) {
+        b.prepare(); assert.ok(b.setMode(mode));
+        const bot = b.loadout.map((_, slot) => b.getSideSlotProfile('enemy', slot));
+        expect(bot.every(p => !Object.hasOwn(p, 'supportCard'))).toBe(true);
+        b.start();
+        assert.ok(b.summon('enemy', 0));
+        expect(b.gold.enemy).toBe(100 - bot[0].cost);
+        expect(b.units[0].profile?.supportCard).toBeUndefined();
+        b.prepare(); assert.ok(b.clearCustomBuild(0));
+        expect(b.loadout.map((_, slot) => b.getSideSlotProfile('enemy', slot))).toEqual(bot);
+        assert.ok(b.setCustomBuild(0, kit));
+        expect(b.getSideSlotProfile('friendly', 0)).toEqual(profile);
+        expect(b.loadout.map((_, slot) => b.getSideSlotProfile('enemy', slot))).toEqual(bot);
+      }
+    }
+  });
+}
+
+const withRegeneration = (kit: UnitBuild): UnitBuild => ({ ...kit, supportCardId: TEMP_R3C.id });
+
+test('R3C closed single-card build, armor matrix, paid Solo mirrors and fixed PvE decks', () => {
+  expect(TEMP_R3C).toEqual({ id: 'regeneration_57', name: 'Tái tạo', sourceStt: 57, sourceRank: 'Cực Phẩm',
+    sourceType: 'Giáp', sourceEffect: 'Hồi 1 phần hp mỗi 3 giây',
+    regeneration: { hp: 6, interval: 3 }, extraCost: 8, extraCooldown: .3 });
+  const b = new Battle();
+  for (const armor of TEMP_R2D_ARMORS) {
+    const kit = equipped('mace', true, armor.id, 'swift_charm');
+    const plain = compileBuild(kit);
+    const draft = withRegeneration(kit);
+    assert.ok(b.setCustomBuild(0, draft));
+    const paid = compileBuild(JSON.parse(JSON.stringify(draft)));
+    expect(b.getCustomProfile(0)).toEqual(paid);
+    expect(paid).toEqual({ ...plain, cost: plain.cost + 8, cooldown: 2.9,
+      build: { ...plain.build, supportCardId: TEMP_R3C.id }, supportCard: TEMP_R3C });
+    for (const value of [paid, paid.build, paid.build.equipment, paid.build.equipment.offHand, paid.supportCard, TEMP_R3C.regeneration]) {
+      expect(Object.isFrozen(value)).toBe(true);
+    }
+    expect(compileBuild(withShockwave(kit)).supportCard).toBe(TEMP_R3A);
+  }
+  const forged = withRegeneration(equipped('mace', false, 'light_armor'));
+  const invalid = [
+    withRegeneration(build('mace')), withRegeneration(equipped('mace')), withRegeneration(equipped('mace', true, 'fake')),
+    withRegeneration(equipped('greatsword', true, 'heavy_armor')), { ...forged, coreId: 'preset' },
+    { ...forged, supportCardId: [TEMP_R3A.id, TEMP_R3C.id] }, { ...forged, supportCardId: 57 },
+    { ...forged, supportCardId: 'regeneration_58' }, { ...forged, supportCardIds: [TEMP_R3A.id] },
+    { ...forged, equipment: { ...forged.equipment, supportCardId: TEMP_R3A.id } },
+    Object.assign(Object.create({ supportCardId: TEMP_R3C.id }), forged),
+    Object.defineProperty({ ...forged }, 'supportCardId', { get: () => { throw new Error('Getter called'); } }),
+    { ...forged, equipment: Object.defineProperty({ ...forged.equipment }, 'armor', { get: () => { throw new Error('Getter called'); } }) },
+  ];
+  const before = state(b);
+  for (const draft of invalid) {
+    expect(validateBuild(draft).valid).toBe(false);
+    expect(b.setCustomBuild(0, draft)).toBe(false);
+    expect(state(b)).toBe(before);
+  }
+  const p = b.getCustomProfile(0)!;
+  expect([p.cost, p.cooldown]).toEqual([63, 2.9]);
+  b.start();
+  for (const side of ['friendly', 'enemy'] as const) {
+    b.gold[side] = 62;
+    expect(b.summon(side, 0)).toBe(false);
+    expect(b.gold[side]).toBe(62);
+    b.gold[side] = 100;
+    assert.ok(b.summon(side, 0));
+    expect([b.gold[side], b.cooldowns[side][0]]).toEqual([37, 2.9]);
+    expect(b.units.at(-1)!.profile).toBe(p);
+    expect(b.units.at(-1)!.nextRegenerationAt).toBe(3);
+    expect(b.summon(side, 0)).toBe(false);
+  }
+  b.start();
+  expect(b.getSideCustomProfile('enemy', 0)).toBe(p);
+  expect(b.units).toEqual([]);
+  for (const mode of ['raid', 'line', 'command'] as const) {
+    b.prepare(); assert.ok(b.setMode(mode));
+    const bot = b.loadout.map((_, slot) => b.getSideSlotProfile('enemy', slot));
+    b.start(); assert.ok(b.summon('enemy', 0));
+    expect(b.gold.enemy).toBe(100 - bot[0].cost);
+    expect(b.units[0]).not.toHaveProperty('nextRegenerationAt');
+    b.prepare(); assert.ok(b.clearCustomBuild(0));
+    expect(b.loadout.map((_, slot) => b.getSideSlotProfile('enemy', slot))).toEqual(bot);
+    assert.ok(b.setCustomBuild(0, p.build));
+  }
+});
+
+test('R3C staggered paid summons, pulse boundary, cap, full-HP skip and no tick debt', () => {
+  for (const schedule of r3Schedules) {
+    const b = new Battle();
+    assert.ok(b.setCustomBuild(0, withRegeneration(equipped('club', false, 'light_armor'))));
+    assert.ok(b.setCustomBuild(1, withRegeneration(equipped('club', false, 'heavy_armor', 'vital_charm'))));
+    b.start();
+    b.cooldowns.enemy.fill(999);
+    b.cooldowns.enemy[0] = b.cooldowns.enemy[1] = 0;
+    const spawn = (side: Side, slot: number) => {
+      assert.ok(b.summon(side, slot));
+      const u = b.units.at(-1)!;
+      u.speed = 0;
+      return u;
+    };
+    const first = spawn('friendly', 0), full = spawn('enemy', 0), heavy = spawn('enemy', 1);
+    first.hp -= 4;
+    heavy.hp -= 100;
+    b.cooldowns.enemy.fill(999);
+    let frame = 0;
+    const advance = (time: number) => {
+      while (time - b.elapsed > 1e-10) b.step(Math.min(schedule[frame++ % schedule.length], time - b.elapsed));
+    };
+    advance(1.5);
+    const late = spawn('friendly', 1);
+    late.hp -= 10;
+    expect([first.nextRegenerationAt, late.nextRegenerationAt]).toEqual([3, 4.5]);
+    advance(3 - 2e-7);
+    expect([first.hp, late.hp, full.hp, heavy.hp]).toEqual([64, 94, 68, 4]);
+    expect(b.cardEffects.events).toEqual([]);
+    b.step(1.5e-7); // Within the tolerance of the first pulse.
+    expect([first.hp, late.hp, full.hp, heavy.hp]).toEqual([68, 94, 68, 10]);
+    expect(b.cardEffects.events).toEqual([
+      { kind: 'regeneration', unitId: first.id, side: 'friendly', amount: 4 },
+      { kind: 'regeneration', unitId: heavy.id, side: 'enemy', amount: 6 },
+    ]);
+    full.hp -= 10;
+    b.step(500); // Background delta still advances by only .05s.
+    expect(b.cardEffects.events).toEqual([]);
+    expect(b.elapsed).toBeCloseTo(3.05, 5);
+    expect([first.hp, late.hp, full.hp, heavy.hp]).toEqual([68, 94, 58, 10]);
+    advance(4.5);
+    expect([late.hp, late.nextRegenerationAt]).toEqual([100, 7.5]);
+    advance(6);
+    expect([first.hp, full.hp, heavy.hp, heavy.nextRegenerationAt]).toEqual([68, 64, 16, 9]);
+    advance(7.5);
+    expect(late.hp).toBe(104);
+  }
+});
+
+test('R3C resolves simultaneous lethal hits, shield mitigation and overflow before healing', () => {
+  for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) for (const lethal of [false, true]) {
+    const opponent = side === 'friendly' ? 'enemy' : 'friendly';
+    const x = (value: number) => side === 'friendly' ? value : 960 - value;
+    const source = new Battle();
+    assert.ok(source.setCustomBuild(0, withRegeneration(equipped('club', true, 'light_armor'))));
+    source.start(); assert.ok(source.summon(side, 0));
+    const target = Object.assign(source.units[0], { id: 10, x: x(466), hp: lethal ? 5 : 68, speed: 0, engaged: true });
+    const foe = (id: number, damage: number) => ({ ...legacy('sword', opponent, id, x(494)), hp: 13, damage, speed: 0, engaged: true });
+    const first = foe(1, 12), second = foe(2, 28);
+    const b = arena(second, target, first);
+    b.elapsed = 3 - schedule[0];
+    b.step(schedule[0]); // 40 incoming, barrier covers 35; lethal and counter-hit resolve before the pulse.
+    expect([target.hp, target.shieldHp, target.speed, first.hp, second.hp]).toEqual([lethal ? 0 : 68, 0, 93, 0, 13]);
+    expect(b.units.includes(target)).toBe(!lethal);
+    expect(target.nextRegenerationAt).toBe(lethal ? 3 : 6);
+    expect(target.attackIn).toBe(.8);
+    if (!lethal) {
+      second.attackIn = 999;
+      target.attackIn = 999;
+      target.hp -= 10;
+      b.elapsed = 6 - schedule[0];
+      b.step(schedule[0]);
+      expect([target.hp, target.shieldHp, target.speed]).toEqual([64, 0, 93]);
+    }
+  }
+});
+
+test('R3C terminal base damage stops a due pulse and does not heal other targets', () => {
+  const b = new Battle();
+  assert.ok(b.setCustomBuild(0, withRegeneration(equipped('club', false, 'light_armor'))));
+  b.start(); assert.ok(b.summon('friendly', 0));
+  const healer = b.units[0];
+  healer.hp -= 20; healer.speed = 0;
+  const neighbor = { ...legacy('sword', 'friendly', 1, 140), hp: 25, speed: 0 };
+  b.units.push(neighbor);
+  b.cooldowns.enemy.fill(999);
+  b.playerHp = 200;
+  b.elapsed = 2.98;
+  b.step(.02);
+  expect([healer.hp, neighbor.hp, b.playerHp, b.enemyHp]).toEqual([54, 25, 200, 240]);
+  healer.hp -= 20;
+  b.units.push({ ...legacy('sword', 'friendly', 2, 822), speed: 0, engaged: true });
+  b.enemyHp = 1; b.elapsed = 5.98;
+  b.step(.02);
+  expect([b.phase, healer.hp, neighbor.hp, b.playerHp, b.enemyHp, healer.nextRegenerationAt]).toEqual(['won', 34, 25, 200, 0, 6]);
+  b.step(.05);
+  expect([healer.hp, b.elapsed]).toEqual([34, 6]);
+});
+
+const withLifesteal = (kit: UnitBuild): UnitBuild => ({ ...kit, supportCardId: TEMP_R3D.id });
+
+test('R3D closed single-card contract, paid Mace mirror, replacement and fixed PvE rosters', () => {
+  expect(TEMP_R3D).toEqual({ id: 'lifesteal_41', sourceStt: 41, name: 'Hấp huyết', sourceRank: 'Cực Phẩm', sourceType: 'Vũ khí',
+    sourceEffect: 'Hồi máu bằng 1 phần sát thương đã gây ra ', lifestealPercent: 20, extraCost: 10, extraCooldown: .3 });
+  const kit = build('mace');
+  const draft = withLifesteal(kit);
+  const profile = compileBuild(draft);
+  expect(profile).toEqual({ ...compileBuild(kit), build: draft, supportCard: TEMP_R3D, cost: 40, cooldown: 2.9 });
+  expect(profile.supportCard).toBe(TEMP_R3D);
+  expect([profile, profile.build, profile.build.equipment, profile.build.equipment.offHand, TEMP_R3D].every(Object.isFrozen)).toBe(true);
+  const b = new Battle();
+  assert.ok(b.setCustomBuild(0, draft));
+  const before = state(b);
+  const invalid = [
+    ...ACTIVE_WEAPONS.filter(w => w.id !== 'mace').map(w => withLifesteal(build(w.id))),
+    withLifesteal(build('fake_mace')), { ...draft, coreId: 'preset' },
+    { ...draft, supportCardId: 41 }, { ...draft, supportCardId: 'lifesteal_42' },
+    { ...draft, supportCardId: [TEMP_R3A.id, TEMP_R3C.id, TEMP_R3D.id] },
+    { ...draft, equipment: { ...draft.equipment, lifestealPercent: 100 } },
+    { ...draft, profile }, JSON.parse(JSON.stringify(profile)),
+    { ...draft, ['__proto__']: {} }, Object.assign(Object.create({ supportCardId: TEMP_R3D.id }), kit),
+    Object.defineProperty({ ...draft }, 'supportCardId', { get: () => { throw new Error('Getter called'); } }),
+  ];
+  for (const rejected of invalid) {
+    expect(validateBuild(rejected).valid).toBe(false);
+    expect(b.setCustomBuild(0, rejected)).toBe(false);
+    expect(state(b)).toBe(before);
+  }
+  const armored = equipped('mace', true, 'light_armor');
+  for (const [make, card, cost, cd] of [
+    [withShockwave, TEMP_R3A, 54, 3.1], [withRegeneration, TEMP_R3C, 50, 2.9], [withLifesteal, TEMP_R3D, 52, 2.9],
+  ] as const) {
+    assert.ok(b.setCustomBuild(1, make(armored)));
+    expect(b.getCustomProfile(1)).toEqual({ ...compileBuild(armored), cost, cooldown: cd, supportCard: card,
+      build: { ...armored, supportCardId: card.id } });
+    expect(b.getCustomProfile(0)).toEqual(profile);
+  }
+  assert.ok(b.clearCustomBuild(1));
+  b.start();
+  for (const side of ['friendly', 'enemy'] as const) {
+    b.gold[side] = 39;
+    expect(b.summon(side, 0)).toBe(false);
+    expect(b.gold[side]).toBe(39);
+    b.gold[side] = 100;
+    assert.ok(b.summon(side, 0));
+    expect([b.gold[side], b.cooldowns[side][0]]).toEqual([60, 2.9]);
+    expect(b.units.at(-1)!.profile).toBe(b.getCustomProfile(0));
+    expect(b.units.at(-1)).not.toHaveProperty('nextRegenerationAt');
+    expect(b.summon(side, 0)).toBe(false);
+  }
+  b.start();
+  expect(b.getSideCustomProfile('enemy', 0)).toBe(b.getCustomProfile(0));
+  expect(b.units).toHaveLength(0);
+  for (const mode of ['raid', 'line', 'command'] as const) {
+    b.prepare(); assert.ok(b.setMode(mode));
+    expect(b.getSlotProfile(0)).toEqual(profile);
+    for (let slot = 0; slot < 5; slot++) expect(b.getSideCustomProfile('enemy', slot)?.supportCard).toBeUndefined();
+    b.start(); assert.ok(b.summon('enemy', 0));
+    expect(b.units[0].profile?.supportCard).toBeUndefined();
+  }
+});
+
+function lifestealMace(side: Side, shield = false, accessory: string | null = null): Unit {
+  const b = new Battle();
+  assert.ok(b.setCustomBuild(0, withLifesteal(equipped('mace', shield, null, accessory))));
+  b.start(); assert.ok(b.summon(side, 0));
+  return b.units[0];
+}
+
+test('R3D once per hit near the tick boundary, body-only damage, overkill, floor and HP cap', () => {
+  const cases = [
+    // Attacker HP, target HP, barrier before, target body loss, barrier after, heal.
+    [60, 60, 0, 19, 0, 0], [59, 60, 0, 19, 0, 1], [40, 60, 0, 19, 0, 3],
+    [40, 9, 0, 9, 0, 1], [40, 4, 0, 4, 0, 0], [40, 60, 30, 0, 13, 0], [40, 60, 4, 15, 0, 3],
+  ];
+  for (const schedule of r3Schedules) for (const [hp, targetHp, barrier, bodyLoss, barrierAfter, heal] of cases) {
+    const mace = Object.assign(lifestealMace('friendly', true), { id: 0, x: 466, speed: 0, hp, shieldHp: 0, engaged: true,
+      attackIn: schedule[0] + 2e-7 });
+    const foe = Object.assign(custom('mace', true, 'enemy'), { id: 1, x: 494, speed: 0, hp: targetHp, shieldHp: barrier, attackIn: 999 });
+    const b = arena(mace, foe);
+    b.step(schedule[0]);
+    expect([mace.hp, foe.hp]).toEqual([hp, targetHp]);
+    b.step(1.5e-7);
+    expect([mace.hp, mace.shieldHp, foe.hp, foe.shieldHp, mace.attackIn, b.hits]).toEqual([hp + heal, 0, targetHp - bodyLoss, barrierAfter, 1, 1]);
+    expect(b.cardEffects.events).toEqual(heal ? [{ kind: 'lifesteal', unitId: 0, side: 'friendly', amount: heal }] : []);
+    if (barrier === 4) expect(foe.speed).toBe(93);
+    b.step(600);
+    expect(b.cardEffects.events).toEqual([]);
+    expect(b.elapsed).toBeCloseTo(schedule[0] + .05, 5);
+    expect([mace.hp, b.hits]).toEqual([hp + heal, 1]);
+  }
+});
+
+test('R3D apportions a shared shield and overkill to card and plain attackers independently of side and ID', () => {
+  for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) {
+    for (const reverse of [false, true]) for (const targetHp of [60, 25]) {
+      const opponent = side === 'friendly' ? 'enemy' : 'friendly';
+      const x = (value: number) => side === 'friendly' ? value : 960 - value;
+      const at = { x: x(466), speed: 0, engaged: true, hp: 30 };
+      const first = Object.assign(lifestealMace(side), at, { id: reverse ? 3 : 1 });
+      const second = Object.assign(lifestealMace(side, false, 'whetstone'), at, { id: 2 });
+      const plain = Object.assign(legacy('axe', side, reverse ? 1 : 3, at.x), at);
+      const foe = Object.assign(custom('mace', true, opponent), { id: 4, x: x(494), speed: 0, hp: targetHp, attackIn: 999 });
+      const b = arena(...(reverse ? [foe, plain, second, first] : [first, second, plain, foe]));
+      b.step(schedule[0]);
+      // 19+23+26 raw, 35 covered, at most 33 body loss. Shares use the full 68 raw.
+      const loss = Math.min(targetHp, 33);
+      const shares = [19, 23, 26].map(raw => loss * raw / 68);
+      expect(shares.reduce((sum, share) => sum + share)).toBeCloseTo(loss, 12);
+      expect([first.hp, second.hp, plain.hp, foe.hp, foe.shieldHp, foe.speed])
+        .toEqual([31, targetHp === 60 ? 32 : 31, 30, targetHp - loss, 0, 93]);
+      expect(b.cardEffects.events).toEqual([
+        { kind: 'lifesteal', unitId: first.id, side, amount: 1 },
+        { kind: 'lifesteal', unitId: second.id, side, amount: targetHp === 60 ? 2 : 1 },
+      ].sort((a, b) => a.unitId - b.unitId));
+    }
+  }
+});
+
+test('R3D preserves lethal replies and grants no heal for allies, base damage or terminal steps', () => {
+  for (const schedule of r3Schedules) {
+    for (const rightHp of [10, 39]) {
+      const left = Object.assign(lifestealMace('friendly'), { id: 5, x: 466, speed: 0, hp: 10, engaged: true });
+      const right = Object.assign(lifestealMace('enemy'), { id: 1, x: 494, speed: 0, hp: rightHp, engaged: true });
+      const b = arena(right, left);
+      b.step(schedule[0]);
+      expect([left.hp, right.hp, left.flash, right.flash]).toEqual([0, rightHp === 10 ? 0 : 22, .15, .15]);
+      expect(b.units).toEqual(rightHp === 10 ? [] : [right]);
+      expect(b.cardEffects.events).toEqual(rightHp === 10 ? [] : [{ kind: 'lifesteal', unitId: 1, side: 'enemy', amount: 2 }]);
+    }
+    const attacker = Object.assign(lifestealMace('friendly'), { id: 0, x: 700, speed: 0, hp: 30, engaged: true });
+    const ally = { ...legacy('sword', 'friendly', 1, 705), hp: 35, speed: 0, attackIn: 999 };
+    const b = arena(attacker, ally);
+    b.step(schedule[0]);
+    expect([attacker.hp, ally.hp, b.enemyHp, b.hits]).toEqual([30, 35, 240, 0]);
+    attacker.x = 822; attacker.engaged = true;
+    b.step(schedule[0]);
+    expect([attacker.hp, ally.hp, b.enemyHp]).toEqual([30, 35, 221]);
+    b.enemyHp = 1; attacker.attackIn = 0;
+    b.step(schedule[0]);
+    expect([b.phase, attacker.hp, b.enemyHp]).toEqual(['won', 30, 0]);
+    expect(b.cardEffects.events).toEqual([]);
+    const terminal = state(b);
+    b.step(.05);
+    expect(state(b)).toBe(terminal);
+
+    const fighter = Object.assign(lifestealMace('friendly'), { id: 0, x: 466, speed: 0, hp: 30, engaged: true });
+    const foe = { ...legacy('shield', 'enemy', 1, 494), speed: 0, attackIn: 999 };
+    const ending = arena(fighter, foe);
+    ending.enemyHp = 0; // Exercise an otherwise valid unit hit on the terminal step.
+    ending.step(schedule[0]);
+    expect([ending.phase, fighter.hp, foe.hp]).toEqual(['won', 30, 131]);
+    expect(ending.cardEffects.events).toEqual([]);
+  }
+});
+
+test('R3D.1 shockwave snapshots count actual secondary impacts and stay immutable, bounded and round-scoped', () => {
+  const mace = shockwaveUnit('friendly', 'mace');
+  const main = { ...legacy('shield', 'enemy', 40, 494), speed: 0, attackIn: 999 };
+  const other = Object.assign(custom('mace', true, 'enemy'), { id: 41, x: 518, speed: 0, attackIn: 999 });
+  const swing = (unit: Unit, id: number) => ({ ...unit, id, x: 466, speed: 0, engaged: true });
+  const single = arena(swing(mace, 0), main);
+  single.step(.02);
+  expect(single.cardEffects.events).toEqual([]);
+  const hammer = arena(swing(custom('war_hammer'), 0), { ...main }, { ...other });
+  hammer.step(.02);
+  expect(hammer.cardEffects.events).toEqual([]);
+  const splash = arena(swing(mace, 0), main, other);
+  splash.step(.02);
+  expect([other.hp, other.shieldHp]).toEqual([60, 26]);
+  const prior = splash.cardEffects;
+  expect(prior.events).toEqual([{ kind: 'shockwave', unitId: 0, side: 'friendly', targetId: 40, x: 494, secondaryCount: 1 }]);
+  expect([prior, prior.events, prior.events[0]].every(Object.isFrozen)).toBe(true);
+  expect(splash.cardEffects).toBe(prior);
+  expect(JSON.stringify(splash)).not.toContain('cardEffects');
+  splash.step(.02);
+  expect(splash.cardEffects.events).toEqual([]);
+  splash.start();
+  expect(splash.cardEffects).toEqual({ round: prior.round + 1, time: 0, events: [] });
+  const crowded = arena(...Array.from({ length: 36 }, (_, id) => swing(mace, id)),
+    { ...main, hp: 150 }, { ...other, hp: 60, shieldHp: 30 });
+  crowded.step(.02);
+  expect(crowded.hits).toBe(36);
+  expect(crowded.cardEffects.events).toHaveLength(32);
+  expect(crowded.cardEffects.events.every((event, id) => event.unitId === id)).toBe(true);
+});
+
+test('R3E registry keeps the entire weapon and armor matrix closed and snapshot modifiers exact', () => {
+  const legacyCards = SUPPORT_CARDS.filter(card => card.kind !== 'enchant' && card.kind !== 'resistance');
+  expect(legacyCards.map(({ kind, definition }) => [kind, definition.id])).toEqual([
+    ['lifesteal', 'lifesteal_41'], ['shockwave', 'shockwave_40'], ['regeneration', 'regeneration_57'],
+  ]);
+  expect(Object.isFrozen(SUPPORT_CARDS)).toBe(true);
+  for (const id of ['constructor', '__proto__', 'toString', 'not_a_card', 40, { id: TEMP_R3A.id }]) {
+    expect(findSupportCard(id)).toBeUndefined();
+  }
+  const arms = [null, 'light_armor', 'chain_armor', 'heavy_armor'];
+  for (const card of legacyCards) {
+    expect(findSupportCard(card.definition.id)).toBe(card);
+    expect([card, card.definition, card.equipment].every(Object.isFrozen)).toBe(true);
+    if (card.equipment.kind === 'weapon') expect(Object.isFrozen(card.equipment.ids)).toBe(true);
+  }
+  for (const weapon of ACTIVE_WEAPONS) for (const armor of arms) for (const shield of [false, true]) {
+    const plain = equipped(weapon.id, shield, armor, 'whetstone');
+    for (const card of legacyCards) {
+      const { definition } = card;
+      const eligible = (!shield || weapon.gripClass === 'one_hand') && (
+        definition.id === TEMP_R3A.id ? ['club', 'mace', 'morning_star'].includes(weapon.id)
+          : definition.id === TEMP_R3D.id ? weapon.id === 'mace' : armor !== null
+      );
+      const draft = { ...plain, supportCardId: definition.id };
+      expect(validateBuild(draft).valid).toBe(eligible);
+      if (eligible) {
+        const base = compileBuild(plain), compiled = compileBuild(draft);
+        expect(compiled).toEqual({ ...base, cost: base.cost + definition.extraCost,
+          cooldown: Number((base.cooldown + definition.extraCooldown).toFixed(3)),
+          build: { ...base.build, supportCardId: definition.id }, supportCard: definition });
+        expect(compiled.supportCard).toBe(definition);
+        expect(compiled.build.equipment).not.toBe(draft.equipment);
+      }
+    }
+  }
+});
+
+const r3fCards = [
+  ['fire_enchant_20', 20, 'Vũ khí', 10, .3], ['ice_enchant_21', 21, 'Vũ khí', 10, .3],
+  ['fire_armor_48', 48, 'Giáp', 6, .2], ['ice_armor_49', 49, 'Giáp', 6, .2],
+  ['fire_accessory_60', 60, 'Phụ kiện', 5, .2], ['ice_accessory_61', 61, 'Phụ kiện', 5, .2],
+] as const;
+const cardBuild = (kit: UnitBuild, supportCardId: NonNullable<UnitBuild['supportCardId']>): UnitBuild => ({ ...kit, supportCardId });
+
+test('R3F exact source IDs, equipment matrix, frozen drafts, paid mirror and fixed PvE slots', () => {
+  expect(SUPPORT_CARDS.filter(card => 'element' in card.definition && ['fire', 'ice'].includes(card.definition.element))).toHaveLength(6);
+  for (const [id, sourceStt, sourceType, extraCost, extraCooldown] of r3fCards) {
+    const entry = findSupportCard(id)!;
+    expect(entry.definition).toMatchObject({ id, sourceStt, sourceType, sourceRank: 'Siêu hiếm', extraCost, extraCooldown });
+    expect(Object.isFrozen(entry.definition)).toBe(true);
+    for (const weapon of ACTIVE_WEAPONS) for (const armor of [null, ...TEMP_R2D_ARMORS.map(a => a.id)]) {
+      for (const accessory of [null, ...TEMP_R2D_ACCESSORIES.map(a => a.id)]) {
+        const plain = equipped(weapon.id, false, armor, accessory);
+        const draft = cardBuild(plain, id);
+        const allowed = sourceType === 'Vũ khí' ? ['mace', 'club', 'arming_sword'].includes(weapon.id)
+          : sourceType === 'Giáp' ? !!armor : !!accessory;
+        expect(validateBuild(draft).valid).toBe(allowed);
+        if (!allowed) continue;
+        const profile = compileBuild(draft), base = compileBuild(plain);
+        expect(profile).toEqual({ ...base, build: { ...base.build, supportCardId: id },
+          cost: base.cost + extraCost, cooldown: Number((base.cooldown + extraCooldown).toFixed(3)), supportCard: entry.definition });
+        expect(Object.isFrozen(profile.build.equipment)).toBe(true);
+      }
+    }
+    const b = new Battle(), kit = cardBuild(equipped('mace', true, 'heavy_armor', 'whetstone'), id);
+    expect(b.setCustomBuild(0, kit)).toBe(true);
+    const base = b.getSideSlotProfile('friendly', 0);
+    for (const stale of [{ ...kit, equipment: { ...kit.equipment, mainHand: 'longbow' } },
+      { ...kit, supportCardId: [id, 'shockwave_40'] }, { ...kit, supportCardId: 'fire_armor_60' },
+      { ...kit, rarity: 'Bạc' }, Object.create(kit), { ...kit, get supportCardId() { throw new Error('forged'); } }]) {
+      expect(b.setCustomBuild(0, stale)).toBe(false);
+      expect(b.getSideSlotProfile('friendly', 0)).toBe(base);
+    }
+    expect(b.getSideSlotProfile('enemy', 0)).toBe(base);
+    b.start();
+    b.gold.friendly = b.gold.enemy = 125;
+    for (const side of ['friendly', 'enemy'] as const) {
+      expect(b.summon(side, 0)).toBe(true);
+      expect(b.gold[side]).toBe(125 - base.cost);
+      expect(b.cooldowns[side][0]).toBe(base.cooldown);
+      expect(b.summon(side, 0)).toBe(false);
+    }
+    expect(b.units[0].elementSeed).toBe(b.units[1].elementSeed);
+    b.prepare();
+    for (const mode of ['raid', 'line', 'command'] as const) {
+      expect(b.setMode(mode)).toBe(true);
+      for (let slot = 0; slot < 5; slot++) expect(b.getSideCustomProfile('enemy', slot)?.supportCard).toBeUndefined();
+    }
+  }
+});
+
+function elementUnit(side: Side, id: number, card: NonNullable<UnitBuild['supportCardId']>, shield = false): Unit {
+  const b = new Battle();
+  assert.ok(b.setCustomBuild(0, cardBuild(equipped('mace', shield, 'heavy_armor', 'vital_charm'), card)));
+  b.start(); assert.ok(b.summon(side, 0));
+  return { ...b.units[0], id, x: side === 'friendly' ? 452 : 480, speed: 0, engaged: true };
+}
+
+function advanceR3F(b: Battle, schedule: number[], duration: number): void {
+  const end = b.elapsed + duration;
+  for (let i = 0; b.elapsed < end - 1e-8; i++) b.step(Math.min(schedule[i % schedule.length], end - b.elapsed));
+}
+
+test('R3F matching resistance protects only elemental damage and halves or reduces the actual proc threshold', () => {
+  for (const schedule of r3Schedules) {
+    for (const [attack, defenses, amounts, seed] of [
+      ['fire_enchant_20', ['fire_armor_48', 'fire_accessory_60', 'ice_armor_49'], [2.25, 2.55, 3], 3],
+      ['ice_enchant_21', ['ice_armor_49', 'ice_accessory_61', 'fire_accessory_60'], [1.5, 1.7, 2], 3],
+    ] as const) {
+      for (const [i, defense] of defenses.entries()) {
+        const attacker = { ...elementUnit('friendly', 0, attack), elementSeed: seed };
+        const target = { ...elementUnit('enemy', 1, defense), attackIn: 99 };
+        const b = arena(attacker, target);
+        b.step(schedule[0]);
+        expect(target.hp).toBe(Number((target.maxHp - 19 - amounts[i]).toFixed(2)));
+        expect(b.cardEffects.events.some(e => e.kind === 'resistance' && e.unitId === 1)).toBe(i < 2);
+        // Seed 3 rolls 1107 bp: blocked by fire armor, not fire accessory, and blocked by both ice resists.
+        expect(!!(target.burn ?? target.frozenUntil)).toBe(i === 2 || (attack === 'fire_enchant_20' && i === 1));
+        expect(b.cardEffects.events.some(e => e.kind === 'resistance' && e.prevented)).toBe(i < 2 && !(attack === 'fire_enchant_20' && i === 1));
+      }
+    }
+  }
+});
+
+const burnStack = (next: number, until = next + 2) => ({ next, until, interval: 1, damage: 1 });
+
+test('R3F / Alignment staggered burn stacks keep independent ticks, bypass barrier and stop a dying victim', () => {
+  for (const schedule of r3Schedules) {
+    const attacker = { ...elementUnit('friendly', 0, 'fire_enchant_20'), elementSeed: 1 };
+    const target = { ...elementUnit('enemy', 1, 'fire_armor_48', true), attackIn: 99 };
+    const b = arena(attacker, target);
+    b.step(schedule[0]);
+    expect(target.hp).toBe(target.maxHp);
+    expect(target.shieldHp).toBe(11);
+    const next = target.burn![0].next;
+    attacker.attackIn = .5;
+    attacker.elementSeed = 1;
+    advanceR3F(b, schedule, .51);
+    expect(target.burn).toHaveLength(2);
+    expect(target.burn![0].next).toBe(next);
+    expect(target.burn![0].until).toBeCloseTo(next + 2, 8);
+    const secondTick = target.burn![1].next;
+    expect(secondTick).toBeGreaterThan(next);
+    attacker.attackIn = 99;
+    const hp = target.hp, barrier = target.shieldHp;
+    const previous = b.elapsed;
+    b.step(60);
+    expect(b.elapsed - previous).toBeCloseTo(.05, 8);
+    expect(target.hp).toBe(hp);
+    advanceR3F(b, schedule, next - b.elapsed - .001);
+    expect(target.hp).toBe(hp);
+    advanceR3F(b, schedule, .001);
+    expect(target.hp).toBe(Number((hp - .75).toFixed(2)));
+    expect(target.shieldHp).toBe(barrier);
+    expect(b.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'burn', amount: .75 }));
+    target.hp = .5; target.attackIn = 99;
+    advanceR3F(b, schedule, secondTick - b.elapsed - .001);
+    target.attackIn = 0;
+    const before = attacker.hp;
+    advanceR3F(b, schedule, .001);
+    expect(b.units).not.toContain(target);
+    expect(attacker.hp).toBe(before);
+    expect(b.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'burn', amount: .5 }));
+  }
+});
+
+test('R3F periodic damage does not count toward lifesteal or allow a burn-killed unit to respond', () => {
+  for (const schedule of r3Schedules) {
+    const attacker = { ...lifestealMace('friendly'), id: 0, x: 452, hp: 40, speed: 0, engaged: true };
+    const victim = { ...legacy('sword', 'enemy', 1, 480), hp: 5.99, speed: 0, engaged: true,
+      burn: [burnStack(schedule[0])] };
+    const b = arena(attacker, victim);
+    b.step(schedule[0]);
+    expect(attacker.hp).toBe(28);
+    expect(b.cardEffects.events).toEqual([expect.objectContaining({ kind: 'burn', amount: 1 })]);
+    expect(b.units).not.toContain(victim);
+    const second = { ...attacker, hp: 40, attackIn: 0 };
+    const burnt = { ...victim, hp: .5, attackIn: 0, burn: [burnStack(schedule[0])] };
+    const next = arena(second, burnt);
+    next.step(schedule[0]);
+    expect(second.hp).toBe(40);
+    expect(next.hits).toBe(0);
+    expect(next.cardEffects.events).toEqual([expect.objectContaining({ kind: 'burn', amount: .5 })]);
+  }
+});
+
+test('R3F freeze preserves simultaneous replies and only the unfrozen fraction of movement or recovery', () => {
+  for (const schedule of r3Schedules) {
+    const attacker = { ...elementUnit('friendly', 0, 'ice_enchant_21'), elementSeed: 1 };
+    const defender = { ...legacy('sword', 'enemy', 1, 480), speed: 0, engaged: true };
+    const b = arena(attacker, defender);
+    b.step(schedule[0]);
+    expect([attacker.hp, defender.hp]).toEqual([attacker.maxHp - 12, 39]);
+    expect(defender.frozenUntil).toBeCloseTo(b.elapsed + .4, 8);
+    const clock = defender.attackIn;
+    attacker.attackIn = 99;
+    advanceR3F(b, schedule, .4);
+    expect(defender.attackIn).toBe(clock);
+    expect(defender.frozenUntil).toBeUndefined();
+    advanceR3F(b, schedule, .06);
+    expect(defender.attackIn).toBeCloseTo(clock - .06, 8);
+    const lethal = { ...legacy('sword', 'enemy', 2, 480), speed: 0, engaged: true, hp: 1 };
+    const second = { ...elementUnit('friendly', 0, 'ice_enchant_21'), elementSeed: 1 };
+    const duel = arena(second, lethal);
+    duel.step(schedule[0]);
+    expect(duel.units).not.toContain(lethal);
+    expect(second.hp).toBe(second.maxHp - 12);
+    expect(duel.cardEffects.events.every(e => e.kind !== 'freeze')).toBe(true);
+  }
+});
+
+test('R3F replay resets per-side proc streams and enchanted base strikes remain physical only', () => {
+  for (const schedule of r3Schedules) {
+    const b = new Battle();
+    assert.ok(b.setCustomBuild(0, cardBuild(build('mace'), 'fire_enchant_20')));
+    const run = () => {
+      b.start(); assert.ok(b.summon('friendly', 0));
+      b.cooldowns.enemy.fill(9999);
+      const unit = b.units[0], seed = unit.elementSeed;
+      unit.x = 831;
+      unit.engaged = true;
+      b.step(schedule[0]);
+      expect(b.enemyHp).toBe(DEMO.baseHp - 19);
+      expect(unit.elementSeed).toBe(seed);
+      expect(b.cardEffects.events).toEqual([]);
+      return seed;
+    };
+    expect(run()).toBe(run());
+  }
+});
+
+test('R3F / Alignment simultaneous elemental hits share shield rounding, add burns and keep the first freeze', () => {
+  for (const schedule of r3Schedules) {
+    for (const card of ['fire_enchant_20', 'ice_enchant_21'] as const) {
+      const first = { ...elementUnit('friendly', 0, card), elementSeed: 1 };
+      const second = { ...elementUnit('friendly', 1, card), elementSeed: 1 };
+      const victim = { ...custom('mace', true, 'enemy'), id: 2, x: 480, speed: 0, attackIn: 99 };
+      const b = arena(first, second, victim);
+      b.step(schedule[0]);
+      const fire = card === 'fire_enchant_20';
+      expect(victim.shieldHp).toBe(0);
+      expect(victim.hp).toBe(fire ? 51 : 53); // 44 or 42 total, barrier covers 35 raw.
+      expect(b.hits).toBe(2);
+      if (fire) {
+        expect(victim.burn).toHaveLength(2);
+        expect(victim.burn![0].until).toBeCloseTo(b.elapsed + 3);
+        first.attackIn = second.attackIn = 99;
+        const firstTick = victim.burn![0].next;
+        advanceR3F(b, schedule, firstTick - b.elapsed);
+        expect(victim.hp).toBe(49);
+        advanceR3F(b, schedule, 2);
+        expect(victim.hp).toBe(45);
+        expect(victim.burn).toBeUndefined();
+      } else {
+        expect(b.cardEffects.events.filter(event => event.kind === 'freeze')).toHaveLength(1);
+        const firstExpiry = victim.frozenUntil!;
+        first.attackIn = .2; first.elementSeed = 1; second.attackIn = 99;
+        advanceR3F(b, schedule, .22);
+        expect(victim.frozenUntil).toBe(firstExpiry);
+        victim.x = 570; victim.speed = 50;
+        const until = victim.frozenUntil!;
+        advanceR3F(b, schedule, until - b.elapsed);
+        expect(victim.x).toBe(570);
+        advanceR3F(b, schedule, .04);
+        expect(victim.x).toBeCloseTo(568, 7);
+      }
+    }
+  }
+});
+
+const r3gCards = [
+  ['electric_enchant_22', 22, 'Vũ khí', 10, .3], ['light_enchant_23', 23, 'Vũ khí', 10, .3], ['dark_enchant_24', 24, 'Vũ khí', 10, .3],
+  ['electric_armor_50', 50, 'Giáp', 6, .2], ['light_armor_51', 51, 'Giáp', 6, .2], ['dark_armor_52', 52, 'Giáp', 6, .2],
+  ['electric_accessory_62', 62, 'Phụ kiện', 5, .2], ['light_accessory_63', 63, 'Phụ kiện', 5, .2], ['dark_accessory_64', 64, 'Phụ kiện', 5, .2],
+] as const;
+
+test('R3G exact nine source IDs, equipment, immutable paid slots and PvE separation', () => {
+  expect(SUPPORT_CARDS).toHaveLength(18);
+  expect(new Set(SUPPORT_CARDS.map(card => card.definition.sourceStt)).size).toBe(18);
+  const b = new Battle();
+  for (const [index, [id, sourceStt, sourceType, extraCost, extraCooldown]] of r3gCards.entries()) {
+    const kit = equipped('mace', true, 'heavy_armor', 'vital_charm');
+    const entry = findSupportCard(id)!;
+    expect(entry.definition).toMatchObject({ id, sourceStt, sourceType, sourceRank: 'Siêu hiếm', extraCost, extraCooldown });
+    for (const weapon of ACTIVE_WEAPONS) for (const armor of [null, 'chain_armor']) for (const accessory of [null, 'vital_charm']) {
+      const plain = equipped(weapon.id, false, armor, accessory);
+      const allowed = sourceType === 'Vũ khí' ? ['mace', 'club', 'arming_sword'].includes(weapon.id)
+        : sourceType === 'Giáp' ? Boolean(armor) : Boolean(accessory);
+      const draft = cardBuild(plain, id);
+      expect(validateBuild(draft).valid).toBe(allowed);
+      if (allowed) {
+        const raw = compileBuild(plain);
+        expect(compileBuild(draft)).toEqual({ ...raw, build: { ...raw.build, supportCardId: id },
+          cost: raw.cost + extraCost, cooldown: +(raw.cooldown + extraCooldown).toFixed(3), supportCard: entry.definition });
+      }
+    }
+    b.prepare();
+    const slot = index % 5;
+    expect(b.setCustomBuild(slot, cardBuild(kit, id))).toBe(true);
+    const applied = b.getCustomProfile(slot)!;
+    for (const forged of [Object.create(kit), { ...kit, supportCardId: [id, 'regeneration_57'] },
+      { ...kit, supportCardId: 'constructor' }, { ...kit, get supportCardId() { throw new Error('skip getters'); } }]) {
+      expect(b.setCustomBuild(slot, forged)).toBe(false);
+      expect(b.getCustomProfile(slot)).toBe(applied);
+    }
+    for (const mode of ['raid', 'line', 'command'] as const) {
+      expect(b.setMode(mode)).toBe(true);
+      for (let other = 0; other < 5; other++) expect(b.getSideCustomProfile('enemy', other)?.supportCard).toBeUndefined();
+    }
+    expect(b.setMode('solo')).toBe(true);
+    expect(b.getSideCustomProfile('enemy', slot)).toBe(applied);
+    b.start();
+    for (const side of ['friendly', 'enemy'] as const) {
+      b.gold[side] = 125;
+      expect(b.summon(side, slot)).toBe(true);
+      expect(b.gold[side]).toBe(125 - applied.cost);
+      expect(b.cooldowns[side][slot]).toBe(applied.cooldown);
+    }
+    expect(b.units[0].elementSeed).toBe(b.units[1].elementSeed);
+    b.start();
+    expect(b.units).toEqual([]);
+    expect(b.getCustomProfile(slot)).toBe(applied);
+  }
+  expect(b.loadout.map((_, slot) => b.getCustomProfile(slot)?.supportCard?.id).filter(Boolean)).toHaveLength(5);
+});
+
+test('R3G matching resistance reduces only the elemental share and actual proc thresholds', () => {
+  for (const schedule of r3Schedules) for (const [element, enchant, armor, accessory, status] of [
+    ['electric', 'electric_enchant_22', 'electric_armor_50', 'electric_accessory_62', 'paralysis'],
+    ['light', 'light_enchant_23', 'light_armor_51', 'light_accessory_63', undefined],
+    ['dark', 'dark_enchant_24', 'dark_armor_52', 'dark_accessory_64', 'curse'],
+  ] as const) {
+    for (const seed of [1, 3, 5]) for (const [defense, damage] of [
+      [armor, 1.5], [accessory, 1.7], ['fire_armor_48', 2],
+    ] as const) {
+      const source = elementUnit('enemy', 1, enchant);
+      if (status) source.elementSeed = seed;
+      const target = { ...elementUnit('friendly', 0, defense), attackIn: 99 };
+      const b = arena(source, target);
+      b.step(schedule[0]);
+      expect(target.hp).toBeCloseTo(target.maxHp - 19 - damage, 8);
+      expect(b.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'elemental-hit', element, unitId: 0, amount: damage }));
+      const expectedProc = status !== undefined && (seed === 1 || (damage === 2 && seed === 3));
+      expect(b.cardEffects.events.some(event => event.kind === status)).toBe(expectedProc);
+      const resistance = b.cardEffects.events.find(event => event.kind === 'resistance');
+      if (damage === 2) expect(resistance).toBeUndefined();
+      else expect(resistance).toMatchObject({ element, side: 'friendly', amount: +(2 - damage).toFixed(2), prevented: Boolean(status && seed === 3) });
+    }
+  }
+});
+
+test('R3G / Alignment Tê liệt pauses movement and attacks, preserves simultaneous blows and does not refresh', () => {
+  for (const schedule of r3Schedules) {
+    const source = { ...elementUnit('friendly', 0, 'electric_enchant_22'), elementSeed: 1 };
+    const second = { ...elementUnit('friendly', 1, 'electric_enchant_22'), elementSeed: 1 };
+    const target = { ...legacy('axe', 'enemy', 2, 480), engaged: true, speed: 0 };
+    const b = arena(source, second, target);
+    b.step(schedule[0]);
+    expect(target.hp).toBe(46);
+    expect(source.hp).toBe(source.maxHp - target.damage);
+    expect(b.cardEffects.events.filter(event => event.kind === 'paralysis')).toHaveLength(1);
+    expect(target.paralyzedUntil).toBeCloseTo(b.elapsed + .25, 8);
+    const originalEnd = target.paralyzedUntil!;
+    source.elementSeed = 1; source.attackIn = .10; second.attackIn = 99;
+    advanceR3F(b, schedule, .12);
+    expect(target.paralyzedUntil).toBe(originalEnd);
+    source.attackIn = 99;
+    const clock = target.attackIn;
+    target.x = 570; target.speed = 50;
+    const end = target.paralyzedUntil!;
+    advanceR3F(b, schedule, end - b.elapsed);
+    expect(target.x).toBe(570);
+    expect(target.attackIn).toBe(clock);
+    expect(target.paralyzedUntil).toBeUndefined();
+    advanceR3F(b, schedule, .06);
+    expect(target.x).toBeCloseTo(567, 8);
+    expect(target.attackIn).toBeCloseTo(clock - .06, 8);
+    target.x = 480; target.engaged = true; target.attackIn = 0;
+    target.paralyzedUntil = b.elapsed + .25;
+    target.frozenUntil = b.elapsed + .40;
+    const hp = source.hp;
+    advanceR3F(b, schedule, .40);
+    expect([source.hp, target.attackIn]).toEqual([hp, 0]);
+    b.step(schedule[0]);
+    expect(source.hp).toBe(hp - target.damage);
+  }
+});
+
+test('R3G / Alignment Nguyền rủa preserves strikes, mitigation, splash and existing burn damage', () => {
+  for (const schedule of r3Schedules) {
+    const dark = { ...elementUnit('friendly', 0, 'dark_enchant_24'), elementSeed: 1 };
+    const light = elementUnit('enemy', 1, 'light_enchant_23');
+    const b = arena(dark, light);
+    b.step(schedule[0]);
+    expect(dark.hp).toBe(dark.maxHp - 21); // The reply was chosen before curse applied.
+    expect(light.cursedUntil).toBeCloseTo(b.elapsed + 2, 8);
+    dark.elementSeed = 1; dark.attackIn = 0; light.attackIn = 99;
+    b.step(schedule[0]);
+    expect(light.cursedUntil).toBeCloseTo(b.elapsed + 2, 8);
+
+    const protectedTarget = { ...elementUnit('friendly', 0, 'light_armor_51', true), shieldHp: 12, attackIn: 99 };
+    const attacker = { ...light, attackIn: 0, cursedUntil: 2 };
+    const armourDuel = arena(protectedTarget, attacker);
+    armourDuel.step(schedule[0]);
+    expect(protectedTarget.shieldHp).toBe(0);
+    expect(protectedTarget.hp).toBeCloseTo(protectedTarget.maxHp - 6.5, 8);
+    expect(armourDuel.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'resistance', amount: .5, element: 'light', prevented: false }));
+    attacker.attackIn = 99;
+    advanceR3F(armourDuel, schedule, 2 - armourDuel.elapsed);
+    expect(attacker.cursedUntil).toBeUndefined();
+    attacker.attackIn = 0;
+    armourDuel.step(schedule[0]);
+    expect(protectedTarget.hp).toBeCloseTo(protectedTarget.maxHp - 6.5 - 20.5, 8);
+
+    const wave = { ...shockwaveUnit('friendly', 'mace'), x: 452, attackIn: 0, cursedUntil: 2, engaged: true };
+    const first = { ...legacy('axe', 'enemy', 1, 480), attackIn: 99, speed: 0 };
+    const nearby = { ...legacy('sword', 'enemy', 2, 490), attackIn: 99, speed: 0,
+      burn: [burnStack(schedule[0])] };
+    const splash = arena(wave, first, nearby);
+    splash.step(schedule[0]);
+    expect(first.hp).toBeCloseTo(first.maxHp - wave.damage, 8);
+    expect(nearby.hp).toBeCloseTo(nearby.maxHp - 4 - 1, 8);
+  }
+});
+
+test('R3G Ánh sáng heals actual body loss on the paid pulse clock and cannot revive', () => {
+  for (const schedule of r3Schedules) for (const defense of ['light_armor_51', 'light_accessory_63'] as const) {
+    const light = { ...elementUnit('friendly', 0, 'light_enchant_23', true), shieldHp: 19, hp: 102.7 };
+    const resist = { ...elementUnit('enemy', 1, defense), attackIn: 99 };
+    const b = arena(light, resist);
+    expect(light.nextRegenerationAt).toBe(3);
+    expect(light.elementSeed).toBeUndefined();
+    b.step(schedule[0]);
+    expect(b.cardEffects.events.some(event => event.kind === 'resistance' && !event.prevented)).toBe(true);
+    light.attackIn = 99;
+    advanceR3F(b, schedule, 2.999 - b.elapsed);
+    expect(light.hp).toBe(102.7);
+    advanceR3F(b, schedule, .001);
+    expect(light.hp).toBe(light.maxHp);
+    expect(light.shieldHp).toBe(19);
+    expect(b.cardEffects.events).toEqual([expect.objectContaining({ kind: 'light-heal', amount: 1.3, unitId: 0 })]);
+    advanceR3F(b, schedule, 3);
+    expect(b.cardEffects.events).toEqual([]);
+    expect(light.nextRegenerationAt).toBe(9);
+    light.hp = 1; light.shieldHp = 0;
+    advanceR3F(b, schedule, 2.999);
+    resist.attackIn = 0; resist.engaged = true;
+    advanceR3F(b, schedule, .001);
+    expect(b.units).not.toContain(light);
+    expect(b.cardEffects.events.some(event => event.kind === 'light-heal')).toBe(false);
+  }
+});
+
+test('R3G funded Solo seeds and effects mirror on Replay, and cursed strikes at bases stay physical', () => {
+  for (const schedule of r3Schedules) for (const [card] of r3gCards.slice(0, 3)) {
+    const b = new Battle();
+    const kits = cardBuild(equipped('mace', true, 'heavy_armor', 'vital_charm'), card);
+    expect(b.setCustomBuild(3, kits)).toBe(true);
+    function replay() {
+      b.start();
+      expect(b.summon('friendly', 3) && b.summon('enemy', 3)).toBe(true);
+      const [left, right] = b.units;
+      left.x = 466; right.x = 494;
+      b.cooldowns.enemy.fill(99);
+      const trace = [];
+      for (let i = 0; i < 400 && b.units.length; i++) {
+        b.step(schedule[i % schedule.length]);
+        const snapshot = (unit: Unit) => [unit.hp, unit.shieldHp, unit.attackIn, unit.elementSeed, unit.paralyzedUntil, unit.cursedUntil];
+        expect(snapshot(left)).toEqual(snapshot(right));
+        if (b.cardEffects.events.length) trace.push({ tick: i, events: b.cardEffects.events, hp: left.hp });
+      }
+      return trace;
+    }
+    const expected = replay();
+    expect(expected.some(row => row.events.some(event => event.kind ===
+      (card === 'electric_enchant_22' ? 'paralysis' : card === 'dark_enchant_24' ? 'curse' : 'light-heal')))).toBe(true);
+    expect(replay()).toEqual(expected);
+    b.start();
+    expect(b.summon('friendly', 3)).toBe(true);
+    const unit = b.units[0], seed = unit.elementSeed;
+    unit.x = 831; unit.engaged = true; unit.cursedUntil = 2;
+    b.step(schedule[0]);
+    expect(b.enemyHp).toBe(DEMO.baseHp - unit.damage);
+    expect(unit.elementSeed).toBe(seed);
+    expect(b.cardEffects.events).toEqual([]);
+  }
+});
+
+test('Alignment sockets use equipment rarity 1/1/2/3, preserve legacy, reject forged data and sum paid modifiers', () => {
+  const kit = equipped('mace', true, 'heavy_armor', 'vital_charm');
+  expect(Object.values(SOCKET_CAPACITY)).toEqual([1, 1, 2, 3]);
+  const ordinary = compileBuild(kit);
+  expect(profileCards(ordinary)).toEqual([]);
+  const legacyKit = cardBuild(kit, 'lifesteal_41');
+  const old = compileBuild(JSON.parse(JSON.stringify(legacyKit)));
+  expect(old.build).toEqual(legacyKit);
+  expect(socketsOf(old.build)).toEqual({ weapon: ['lifesteal_41'] });
+  const all = ['fire_enchant_20', 'ice_enchant_21', 'lifesteal_41'] as const;
+  for (const [rarity, count] of Object.entries(SOCKET_CAPACITY)) for (let n = 1; n <= 3; n++) {
+    const withCards = { ...kit, equipment: { ...kit.equipment, socketRarity: { weapon: rarity } }, cardSockets: { weapon: all.slice(0, n) } };
+    expect(validateBuild(withCards).valid).toBe(n <= count);
+  }
+  const loadout: UnitBuild = { ...kit, equipment: { ...kit.equipment, socketRarity: { weapon: 'Truyền Thuyết', armor: 'Siêu hiếm' } },
+    cardSockets: { weapon: all, armor: ['regeneration_57', 'fire_armor_48'], accessory: ['fire_accessory_60'] } };
+  const profile = compileBuild(JSON.parse(JSON.stringify(loadout)));
+  expect(profile.cost - ordinary.cost).toBe(49);
+  expect(profile.cooldown - ordinary.cooldown).toBeCloseTo(1.6, 8);
+  expect(profileCards(profile)).toHaveLength(6);
+  expect(Object.isFrozen(profile.build.cardSockets!.weapon)).toBe(true);
+  expect(Object.isFrozen(profile.build.equipment.socketRarity)).toBe(true);
+  const forged = ['fire_enchant_20'];
+  Object.defineProperty(forged, '0', { get() { throw new Error('do not read card getter'); } });
+  for (const bad of [
+    { ...loadout, cardSockets: { weapon: ['fire_enchant_20', 'fire_enchant_20'] } },
+    { ...loadout, cardSockets: { weapon: ['fire_enchant_20'], armor: ['fire_enchant_20'] } },
+    { ...loadout, cardSockets: { armor: ['fire_accessory_60'] } },
+    { ...loadout, cardSockets: { core: ['fire_enchant_20'] } },
+    { ...loadout, cardSockets: { weapon: forged } },
+    { ...loadout, cardSockets: { weapon: Array(1) } },
+    { ...loadout, supportCardId: 'lifesteal_41' },
+    { ...loadout, equipment: { ...loadout.equipment, socketRarity: { weapon: 'Cực Phẩm' } } },
+    { ...kit, cardSockets: { weapon: all } },
+  ]) expect(validateBuild(bad).valid).toBe(false);
+  const b = new Battle();
+  expect(b.setCustomBuild(0, loadout)).toBe(true);
+  for (let replay = 0; replay < 2; replay++) {
+    b.start();
+    b.cooldowns.enemy.fill(999);
+    expect(b.canSummon('friendly', 0)).toBe(false);
+    advanceR3F(b, [.02], 1);
+    b.cooldowns.enemy[0] = 0;
+    for (const side of ['friendly', 'enemy'] as const) {
+      const available = b.gold[side];
+      expect(b.summon(side, 0)).toBe(true);
+      expect(b.gold[side]).toBe(available - profile.cost);
+      expect(b.cooldowns[side][0]).toBe(profile.cooldown);
+    }
+    expect(b.units[0].profile).toBe(b.units[1].profile);
+  }
+  b.prepare();
+  for (const mode of ['raid', 'line', 'command'] as const) {
+    expect(b.setMode(mode)).toBe(true);
+    expect(b.loadout.every((_, i) => profileCards(b.getSideCustomProfile('enemy', i)).length === 0)).toBe(true);
+  }
+});
+
+test('Alignment Root stays distinct under Stun and Freeze, shares pause time and allows attacks after strong controls expire', () => {
+  for (const schedule of r3Schedules) {
+    const source = { ...legacy('sword', 'friendly', 0, 452), engaged: true, attackIn: .10, flash: .15 };
+    const victim = { ...legacy('axe', 'enemy', 1, 480), speed: 0, attackIn: 99 };
+    const b = arena(source, victim);
+    const hp = victim.hp;
+    expect(applyControl(source, 'root', 0, .60)).toBe(true);
+    expect(applyControl(source, 'stun', 0, .36)).toBe(true);
+    expect(applyControl(source, 'freeze', 0, .20)).toBe(true);
+    expect(applyControl(source, 'root', .01, 2)).toBe(false);
+    expect(applyControl(source, 'stun', .01, 2)).toBe(false);
+    expect(applyControl(source, 'freeze', .01, 2)).toBe(false);
+    advanceR3F(b, schedule, .20);
+    expect([source.frozenUntil, source.paralyzedUntil, source.rootedUntil]).toEqual([undefined, .36, .60]);
+    expect(source.attackIn).toBe(.10);
+    advanceR3F(b, schedule, .16);
+    expect(source.attackIn).toBe(.10);
+    expect(source.flash).toBe(.15);
+    expect(source.paralyzedUntil).toBeUndefined();
+    advanceR3F(b, schedule, .05);
+    expect(source.flash).toBeCloseTo(.10, 8);
+    advanceR3F(b, schedule, .05);
+    expect(source.x).toBe(452);
+    expect(victim.hp).toBe(hp - 12);
+    victim.x = 620;
+    advanceR3F(b, schedule, .14);
+    expect(source.x).toBe(452);
+    expect(source.rootedUntil).toBeUndefined();
+    advanceR3F(b, schedule, .06);
+    expect(source.x).toBeCloseTo(452 + .06 * source.speed, 8);
+    expect(applyControl(source, 'freeze', b.elapsed, .4)).toBe(true);
+  }
+});
+
+test('Alignment one Regen clock sums #23 and #57 and Curse reduces every heal after mitigation', () => {
+  for (const schedule of r3Schedules) {
+    const b = new Battle();
+    const kit: UnitBuild = { ...equipped('mace', true, 'heavy_armor', 'vital_charm'),
+      cardSockets: { weapon: ['light_enchant_23'], armor: ['regeneration_57'] } };
+    expect(b.setCustomBuild(0, kit)).toBe(true);
+    b.start();
+    expect(b.summon('friendly', 0)).toBe(true);
+    b.cooldowns.enemy.fill(999);
+    const unit = b.units[0];
+    unit.hp = 60; unit.shieldHp = 16; unit.speed = 0;
+    unit.cursedUntil = 3.1;
+    advanceR3F(b, schedule, 2.999);
+    expect(unit.hp).toBe(60);
+    advanceR3F(b, schedule, .001);
+    expect(unit.hp).toBe(67.2);
+    expect(b.cardEffects.events).toEqual([expect.objectContaining({ kind: 'regeneration', amount: 7.2 })]);
+    advanceR3F(b, schedule, 3);
+    expect(unit.hp).toBe(75.2);
+    expect(unit.shieldHp).toBe(16);
+    expect(b.cardEffects.events).toEqual([expect.objectContaining({ kind: 'regeneration', amount: 8 })]);
+    const effects: CardEffect[] = [];
+    unit.cursedUntil = 7;
+    restoreBodyHp(unit, 10, 'immediate-heal', b.elapsed, effects);
+    expect(effects).toEqual([expect.objectContaining({ kind: 'immediate-heal', amount: 9 })]);
+    expect(unit.shieldHp).toBe(16);
+    unit.hp = unit.maxHp - .5;
+    restoreBodyHp(unit, 10, 'immediate-heal', b.elapsed, effects);
+    expect(unit.hp).toBe(unit.maxHp);
+    expect(effects[1]).toMatchObject({ amount: .5 });
+    restoreBodyHp(unit, 10, 'immediate-heal', b.elapsed, effects);
+    restoreBodyHp(unit, 0, 'immediate-heal', b.elapsed, effects);
+    unit.hp = 0;
+    restoreBodyHp(unit, 10, 'immediate-heal', b.elapsed, effects);
+    expect(effects).toHaveLength(2);
+    expect(unit.hp).toBe(0);
+
+    const attacker = { ...lifestealMace('friendly'), id: 0, x: 452, hp: 40, cursedUntil: 2, speed: 0, engaged: true };
+    const target = { ...custom('mace', true, 'enemy'), id: 1, x: 480, shieldHp: 5, attackIn: 99 };
+    const duel = arena(attacker, target);
+    duel.step(schedule[0]);
+    expect(target.hp).toBe(46);
+    expect(attacker.hp).toBe(41.8);
+    expect(duel.cardEffects.events).toEqual([expect.objectContaining({ kind: 'lifesteal', amount: 1.8 })]);
+  }
+});
+
+test('Alignment burn supports 3 and 128 simultaneous stacks with bounded cues and releases expired storage', () => {
+  for (const schedule of r3Schedules) for (const count of [3, 128]) {
+    const attackers = Array.from({ length: count }, (_, id) => ({ ...elementUnit('friendly', id, 'fire_enchant_20'), elementSeed: 1 }));
+    const target = { ...legacy('axe', 'enemy', count, 480), hp: 10000, maxHp: 10000, speed: 0, attackIn: 99 };
+    const b = arena(...attackers, target);
+    b.step(schedule[0]);
+    expect(target.burn).toHaveLength(count);
+    expect(b.cardEffects.events.length).toBeLessThanOrEqual(32);
+    for (const attacker of attackers) attacker.attackIn = 99;
+    const hp = target.hp;
+    advanceR3F(b, schedule, 1);
+    expect(target.hp).toBe(hp - count);
+    expect(b.cardEffects.events).toEqual([expect.objectContaining({ kind: 'burn', amount: count })]);
+    advanceR3F(b, schedule, 2);
+    expect(target.hp).toBe(hp - 3 * count);
+    expect(target.burn).toBeUndefined();
+    advanceR3F(b, schedule, 5);
+    expect(b.cardEffects.events).toEqual([]);
+  }
+});
+
+test('Alignment sums matching resistance by channel with the 80% approved cap', () => {
+  expect(cappedResistance([30, 30])).toBe(60);
+  expect(cappedResistance([50, 35])).toBe(80);
+  expect(cappedResistance([25, 15])).toBe(40);
+  expect(cappedResistance([])).toBe(0);
+  const b = new Battle();
+  expect(b.setCustomBuild(0, { ...equipped('mace', false, 'heavy_armor', 'vital_charm'),
+    cardSockets: { armor: ['fire_armor_48'], accessory: ['fire_accessory_60'] } })).toBe(true);
+  b.start();
+  expect(b.summon('enemy', 0)).toBe(true);
+  const target = b.units[0];
+  target.id = 1; target.x = 480; target.attackIn = 99;
+  const fire = { ...elementUnit('friendly', 0, 'fire_enchant_20'), elementSeed: 7 }; // 2583 bp.
+  const duel = arena(fire, target);
+  duel.step(.02);
+  expect(target.hp).toBeCloseTo(target.maxHp - 20.8, 8);
+  expect(duel.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'resistance', amount: 1.2 }));
+  fire.attackIn = 0; fire.elementSeed = 3; // 1107 bp is within 20%, outside 20% × (1 - .80).
+  duel.step(.02);
+  expect(target.burn).toBeUndefined();
+  expect(duel.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'resistance', prevented: true }));
+});
+
+test('R3-18 stacks matching armor and accessory resistance for all five elements on both sides', () => {
+  for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) {
+    for (const [element, enchant, armor, accessory, damage, status] of [
+      ['fire', 'fire_enchant_20', 'fire_armor_48', 'fire_accessory_60', 3, 'burn'],
+      ['ice', 'ice_enchant_21', 'ice_armor_49', 'ice_accessory_61', 2, 'freeze'],
+      ['electric', 'electric_enchant_22', 'electric_armor_50', 'electric_accessory_62', 2, 'paralysis'],
+      ['light', 'light_enchant_23', 'light_armor_51', 'light_accessory_63', 2, undefined],
+      ['dark', 'dark_enchant_24', 'dark_armor_52', 'dark_accessory_64', 2, 'curse'],
+    ] as const) {
+      const targetSide = side === 'friendly' ? 'enemy' : 'friendly';
+      for (const seed of [137, 3]) { // 289 and 1107 basis points, below and above the capped proc threshold.
+        const paid = new Battle();
+        expect(paid.setCustomBuild(0, { ...equipped('mace', false, 'light_armor', 'vital_charm'),
+          cardSockets: { armor: [armor], accessory: [accessory] } })).toBe(true);
+        paid.start();
+        expect(paid.summon(targetSide, 0)).toBe(true);
+        const target = { ...paid.units[0], id: 1, x: targetSide === 'friendly' ? 452 : 480, speed: 0, attackIn: 99 };
+        const attacker = { ...elementUnit(side, 0, enchant), elementSeed: seed };
+        const duel = arena(attacker, target);
+        duel.step(schedule[0]);
+        expect(target.hp).toBeCloseTo(target.maxHp - 19 - damage * .6, 8);
+        expect(duel.cardEffects.events).toContainEqual(expect.objectContaining({
+          kind: 'resistance', element, side: targetSide, amount: Number((damage * .4).toFixed(2)), prevented: Boolean(status && seed === 3),
+        }));
+        if (status === 'burn') expect(Boolean(target.burn?.length)).toBe(seed === 137);
+        else if (status) expect(duel.cardEffects.events.some(event => event.kind === status)).toBe(seed === 137);
+      }
+    }
+  }
+});
+
+test('R3-18 pays for mixed-card lineups in Solo and all three PvE modes and repeats on Replay', async ({}, info) => {
+  const cards: NonNullable<UnitBuild['cardSockets']>[] = [
+    { weapon: ['fire_enchant_20'], armor: ['fire_armor_48'], accessory: ['fire_accessory_60'] },
+    { weapon: ['ice_enchant_21'], armor: ['ice_armor_49'], accessory: ['ice_accessory_61'] },
+    { weapon: ['electric_enchant_22'], armor: ['electric_armor_50'], accessory: ['electric_accessory_62'] },
+    { weapon: ['light_enchant_23'], armor: ['regeneration_57'], accessory: ['dark_accessory_64'] },
+    { weapon: ['dark_enchant_24'], armor: ['light_armor_51'], accessory: ['light_accessory_63'] },
+    { weapon: ['lifesteal_41'], armor: ['dark_armor_52'], accessory: ['dark_accessory_64'] },
+  ];
+  const results = [];
+  for (const schedule of r3Schedules) for (const mode of ['solo', 'raid', 'line', 'command'] as const) {
+    // Two rotations cover the trial builds without changing the five-slot rule.
+    for (const slots of [[0, 1, 2, 3, 4], [5, 4, 3, 1, 0]]) {
+      const battle = new Battle();
+      expect(battle.setMode(mode)).toBe(true);
+      for (const [slot, index] of slots.entries()) expect(battle.setCustomBuild(slot, {
+        ...equipped('mace', false, 'light_armor', 'vital_charm'), cardSockets: cards[index],
+      })).toBe(true);
+      const profiles = slots.map((_, slot) => battle.getSideSlotProfile('friendly', slot));
+      const bots = slots.map((_, slot) => battle.getSideSlotProfile('enemy', slot));
+      if (mode === 'solo') expect(bots).toEqual(profiles);
+      else for (let slot = 0; slot < slots.length; slot++) {
+        expect(profileCards(battle.getSideCustomProfile('enemy', slot))).toHaveLength(0);
+      }
+      function play() {
+        battle.start();
+        const hash = createHash('sha256');
+        const effects = new Map<string, number>();
+        const purchases: number[] = [];
+        let next = 0;
+        for (let tick = 0; battle.phase === 'running' && battle.elapsed < 75; tick++) {
+          const slot = purchases.length % slots.length;
+          if (battle.elapsed + 1e-7 >= next) {
+            const gold = battle.gold.friendly;
+            if (battle.summon('friendly', slot)) {
+              expect(battle.gold.friendly).toBeCloseTo(gold - profiles[slot].cost, 8);
+              expect(battle.cooldowns.friendly[slot]).toBe(profiles[slot].cooldown);
+              purchases.push(slot);
+            }
+            next += .15;
+          }
+          battle.step(schedule[tick % schedule.length]);
+          for (const effect of battle.cardEffects.events) {
+            const key = effect.side + ':' + effect.kind;
+            effects.set(key, (effects.get(key) ?? 0) + 1);
+          }
+          hash.update(JSON.stringify([battle, battle.cardEffects.events]));
+        }
+        expect(purchases.slice(0, 2)).toEqual([0, 1]);
+        expect(effects.get('enemy:elemental-hit') ?? 0).toBeGreaterThan(0);
+        if (mode === 'solo') expect(effects.get('friendly:elemental-hit') ?? 0).toBeGreaterThan(0);
+        else for (const key of ['friendly:elemental-hit', 'enemy:light-heal', 'enemy:regeneration', 'enemy:lifesteal']) {
+          expect(effects.has(key)).toBe(false);
+        }
+        return { sha256: hash.digest('hex'), purchases, effects: Object.fromEntries(effects), phase: battle.phase,
+          seconds: Number(battle.elapsed.toFixed(3)), bases: [battle.playerHp, battle.enemyHp] };
+      }
+      const first = play();
+      expect(play()).toEqual(first);
+      results.push({ mode, schedule, slots, ...first });
+    }
+  }
+  writeFileSync(info.outputPath('r3-18-playtest-smoke.json'), JSON.stringify(results, null, 2) + '\n');
+});
+
+function thermalArena(on: boolean, ...units: Unit[]): Battle {
+  const b = new Battle({ thermalShock: on });
+  b.start(); b.units = units; b.cooldowns.enemy.fill(999);
+  return b;
+}
+
+test('Alignment Thermal Shock same-tick result is stable across attacker permutations, both sides and both step schedules', () => {
+  for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) {
+    for (const order of [[0, 1, 2], [2, 0, 1], [1, 2, 0]]) for (const reverse of [false, true]) for (const on of [false, true]) {
+      const opponent: Side = side === 'friendly' ? 'enemy' : 'friendly';
+      const casts = (['fire_enchant_20', 'ice_enchant_21', 'fire_enchant_20'] as const)
+        .map((card, i) => ({ ...elementUnit(side, order[i], card), elementSeed: 1 }));
+      const target = { ...legacy('axe', opponent, 3, opponent === 'friendly' ? 452 : 480), engaged: true, speed: 0, hp: 80 };
+      const b = thermalArena(on, ...(reverse ? [target, ...casts.reverse()] : [...casts, target]));
+      b.step(schedule[0]);
+      expect(target.hp).toBe(on ? 13 : 15);
+      expect(target.burn).toHaveLength(2);
+      expect(target.frozenUntil === undefined).toBe(on);
+      expect(casts.some(unit => unit.hp === unit.maxHp - target.damage)).toBe(true);
+      const effects = b.cardEffects.events.filter(event => event.kind === 'thermal-shock');
+      expect(effects).toEqual(on ? [expect.objectContaining({ side: opponent, unitId: 3, amount: 2, barrierDamage: 0 })] : []);
+    }
+  }
+});
+
+test('Alignment Thermal Shock preserves residual control, handles resistance and shield, and excludes DoT and overkill', () => {
+  expect(effectiveElement(0, 19, 19)).toBe(0); // Fully blocked Fire with surviving physical contact.
+  for (const schedule of r3Schedules) {
+    const fire = () => ({ ...elementUnit('friendly', 0, 'fire_enchant_20'), elementSeed: 1 });
+    const frozen = (hp: number) => ({ ...legacy('axe', 'enemy', 1, 480), hp, speed: 0, engaged: true,
+      frozenUntil: .4, paralyzedUntil: .25, rootedUntil: .6, attackIn: .15 });
+    const target = frozen(50);
+    const caster = fire();
+    const b = thermalArena(true, caster, target);
+    b.step(schedule[0]);
+    expect(target.hp).toBe(26);
+    expect([target.frozenUntil, target.paralyzedUntil, target.rootedUntil, target.attackIn]).toEqual([undefined, .25, .60, .15]);
+    expect(b.cardEffects.events.filter(e => e.kind === 'thermal-shock')).toHaveLength(1);
+    caster.attackIn = 99;
+    advanceR3F(b, schedule, .15);
+    expect(target.attackIn).toBe(.15);
+
+    const shield = { ...elementUnit('enemy', 1, 'fire_armor_48', true), frozenUntil: .4, attackIn: 99 };
+    const covered = thermalArena(true, fire(), shield);
+    covered.step(schedule[0]);
+    expect(shield.hp).toBe(shield.maxHp);
+    expect(shield.shieldHp).toBe(10);
+    expect(shield.frozenUntil).toBeUndefined();
+    expect(covered.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'thermal-shock', amount: 0, barrierDamage: 1 }));
+
+    const damageOnly = { ...frozen(50), burn: [burnStack(schedule[0])] };
+    const burn = thermalArena(true, damageOnly);
+    burn.step(schedule[0]);
+    expect(damageOnly.hp).toBe(49);
+    expect(damageOnly.frozenUntil).toBe(.4);
+    expect(burn.cardEffects.events.every(e => e.kind !== 'thermal-shock')).toBe(true);
+    const cold = thermalArena(true, elementUnit('friendly', 0, 'light_enchant_23'), frozen(50));
+    cold.step(schedule[0]);
+    expect(cold.cardEffects.events.some(e => e.kind === 'thermal-shock')).toBe(false);
+
+    const nearlyDead = frozen(22.5);
+    const lethal = thermalArena(true, fire(), nearlyDead);
+    lethal.step(schedule[0]);
+    expect(lethal.units).not.toContain(nearlyDead);
+    expect(lethal.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'thermal-shock', amount: .5 }));
+    const directDeath = thermalArena(true, fire(), frozen(22));
+    directDeath.step(schedule[0]);
+    expect(directDeath.cardEffects.events.every(e => e.kind !== 'thermal-shock')).toBe(true);
+    const tiny = thermalArena(true, fire(), frozen(0));
+    tiny.step(schedule[0]);
+    expect(tiny.cardEffects.events).toEqual([]);
+  }
+});
+
+test('Alignment Thermal Shock attributes no bonus to Hấp huyết or secondary elemental procs', () => {
+  for (const schedule of r3Schedules) {
+    const b = new Battle({ thermalShock: true });
+    expect(b.setCustomBuild(0, { ...build('mace'), equipment: { ...build('mace').equipment, socketRarity: { weapon: 'Siêu hiếm' } },
+      cardSockets: { weapon: ['fire_enchant_20', 'lifesteal_41'] } })).toBe(true);
+    b.start(); expect(b.summon('friendly', 0)).toBe(true);
+    b.cooldowns.enemy.fill(999);
+    const source = b.units[0];
+    Object.assign(source, { hp: 40, x: 452, speed: 0, engaged: true, elementSeed: 1 });
+    const target = { ...legacy('axe', 'enemy', 1, 480), hp: 23.5, frozenUntil: .4, speed: 0, attackIn: 99 };
+    b.units.push(target);
+    b.step(schedule[0]);
+    expect(target.hp).toBe(0);
+    expect(target.burn).toBeUndefined();
+    expect(source.hp).toBe(43);
+    expect(b.cardEffects.events.filter(e => e.kind === 'lifesteal')).toEqual([
+      expect.objectContaining({ kind: 'lifesteal', amount: 3 }),
+    ]);
+    expect(b.cardEffects.events.filter(e => e.kind === 'thermal-shock')).toEqual([
+      expect.objectContaining({ kind: 'thermal-shock', amount: 1.5 }),
+    ]);
+  }
+});
 
 test('R2B catalog: all 43 source rows stay intact; 15 R2A, eight R2B, 20 catalog-only', () => {
   expect(WEAPON_CATALOG).toHaveLength(43);
@@ -864,6 +2266,22 @@ test('R2A compatibility: default R1D battle traces match the preflight source go
   expect(hash.digest('hex')).toBe('9306f6dc4c6e5ee39645ea463e3cbf108f6bb9353a484fb08a6e4c8234c84b85');
 });
 
+async function gotoAnalysis(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    localStorage.setItem('laneforge.ui-mode', 'dev');
+    // Legacy browser fixtures exercise R4's reference team. Seeded variants have their own cases.
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = values => {
+      if (values instanceof Uint32Array && values.length === 1) {
+        values[0] = 0;
+        return values;
+      }
+      return random(values);
+    };
+  });
+  await page.goto('./');
+}
+
 function observe(page: Page): string[] {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -873,6 +2291,877 @@ function observe(page: Page): string[] {
   page.on('request', r => { if (!r.url().startsWith('http://127.0.0.1:4173/') && !r.url().startsWith('data:')) errors.push('External request'); });
   return errors;
 }
+
+test.describe('R3B browser', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop keyboard'} Chấn động draft, Apply, spawn and replay`, async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await gotoAnalysis(page);
+    const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+    const card = page.getByLabel('Thẻ hỗ trợ');
+    const weapon = page.locator('#custom-weapon');
+    const editorSlot = page.locator('#custom-slot');
+    const slots = (side: 'player' | 'bot', index: number) => page.locator(`#${side}-slots .slot`).nth(index);
+    const mark = '#40 Chấn động';
+    await activate('#workshop summary');
+    await expect(card).toBeDisabled();
+    await expect(page.locator('#support-card-note')).toContainText('chỉ gắn cho Club, Mace và Morning Star');
+    await weapon.selectOption('mace');
+    await expect(card).toBeEnabled();
+    expect((await card.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.locator('#custom-stats')).toContainText('Giá 30 Vàng · CD 2.6s');
+    if (mobile) await card.selectOption(TEMP_R3A.id);
+    else { await card.focus(); await expect(card).toBeFocused(); await card.press('End'); }
+    await expect(card).toHaveValue(TEMP_R3A.id);
+    await expect(page.locator('#support-card-note')).toContainText('Lan +4 sát thương tới lính địch phụ trong bán kính 32');
+    await expect(page.locator('#support-card-price')).toContainText('30 → 42 Vàng · 2.6s → 3.1s CD triệu hồi. Phụ phí +12 Vàng / +0.5s CD.');
+    await expect(page.locator('#support-card-note')).toContainText('Cực Phẩm');
+    await expect(page.locator('#custom-stats')).toContainText('Giá 42 Vàng · CD 3.1s');
+    await weapon.selectOption('club');
+    await expect(card).toHaveValue(TEMP_R3A.id);
+    await expect(page.locator('#custom-stats')).toContainText('Giá 34 Vàng · CD 2.5s');
+    await weapon.selectOption('morning_star');
+    await expect(card).toHaveValue(TEMP_R3A.id);
+    await expect(page.locator('#custom-stats')).toContainText('Giá 46 Vàng · CD 3.7s');
+    await expect(slots('player', 0)).not.toContainText(mark);
+    await activate('#apply-custom');
+    for (const side of ['player', 'bot'] as const) {
+      await expect(slots(side, 0)).toContainText(mark);
+      await expect(slots(side, 0).locator('.slot-price')).toHaveText('46 Vàng · 3.7s CD');
+    }
+    await expect(page.locator('#slot-summaries button').first()).toContainText('46 Vàng · CD 3.7s · #40 Chấn động');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath('preview.png') });
+
+    await editorSlot.selectOption('1');
+    await weapon.selectOption('mace');
+    await expect(card).toHaveValue('');
+    await activate('#apply-custom');
+    await expect(slots('player', 1).locator('.slot-price')).toHaveText('30 Vàng · 2.6s CD');
+    for (const index of [2, 3, 4]) {
+      await editorSlot.selectOption(String(index));
+      await expect(card).toHaveValue('');
+      await expect(slots('player', index)).not.toContainText(mark);
+    }
+    await editorSlot.selectOption('0');
+    await expect(card).toHaveValue(TEMP_R3A.id);
+    await weapon.selectOption('war_hammer');
+    await expect(page.locator('#draft-status')).toContainText('Đã bỏ Chấn động khỏi nháp');
+    await expect(page.locator('#support-card-note')).toContainText('Búa chiến đã có AOE');
+    await expect(card).toHaveValue('');
+    await expect(card).toBeDisabled();
+    await expect(slots('player', 0)).toContainText(mark);
+    await weapon.selectOption('club');
+    await expect(card).toBeEnabled();
+    await expect(card).toHaveValue('');
+
+    await activate('#start');
+    await expect(weapon).toBeDisabled();
+    await activate('#summon');
+    await expect(slots('player', 0)).toHaveAttribute('data-state', 'cooling');
+    expect(Number(await page.locator('#gold').textContent())).toBeGreaterThanOrEqual(54);
+    expect(Number(await page.locator('#gold').textContent())).toBeLessThan(60);
+    const battlefield = page.locator('#battlefield canvas');
+    await expect.poll(async () => JSON.parse((await battlefield.getAttribute('data-rigs')) ?? '[]') as RigReading[]).toContainEqual(
+      expect.objectContaining({ weaponId: 'morning_star', facing: 'right' }),
+    );
+    await page.locator('#player-slots').screenshot({ path: info.outputPath('combat-slots.png') });
+    await activate('#start');
+    await expect(slots('player', 0)).toContainText(mark);
+    await activate('#setup');
+    await expect(card).toHaveValue(TEMP_R3A.id);
+    await page.locator('#battle-mode').selectOption('raid');
+    await expect(slots('player', 0)).toContainText(mark);
+    await expect(page.locator('#bot-slots')).not.toContainText(mark);
+
+    await card.selectOption('');
+    await expect(slots('player', 0)).toContainText(mark);
+    await activate('#apply-custom');
+    await expect(slots('player', 0).locator('.slot-price')).toHaveText('34 Vàng · 3.2s CD');
+    await activate('#clear-custom');
+    await expect(slots('player', 0)).toHaveAttribute('data-unit-type', 'sword');
+    await expect(slots('player', 1)).toHaveAttribute('data-unit-type', 'custom:mace:0');
+    await weapon.selectOption('club'); await card.selectOption(TEMP_R3A.id); await activate('#apply-custom');
+    await page.reload();
+    await expect(page.locator('#battle-mode')).toHaveValue('solo');
+    await expect(slots('player', 0)).toHaveAttribute('data-unit-type', 'sword');
+    await expect(slots('player', 1)).toHaveAttribute('data-unit-type', 'axe');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('R3C browser', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop keyboard'} Tái tạo draft, separate sockets, spawn and replay`, async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await gotoAnalysis(page);
+    const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+    const card = page.getByLabel('Thẻ hỗ trợ');
+    const armor = page.locator('#custom-armor');
+    const weapon = page.locator('#custom-weapon');
+    const editorSlot = page.locator('#custom-slot');
+    const slot = (side: 'player' | 'bot', index: number) => page.locator(`#${side}-slots .slot`).nth(index);
+    const mark = '#57 Tái tạo';
+    await activate('#workshop summary');
+    await expect(card).toBeDisabled();
+    await weapon.selectOption('mace');
+    expect(await card.locator(`option[value="${TEMP_R3C.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
+    await armor.selectOption('chain_armor');
+    await card.selectOption(TEMP_R3A.id);
+    if (mobile) await card.selectOption(TEMP_R3C.id);
+    else { await card.focus(); await expect(card).toBeFocused(); await card.press('End'); }
+    await expect(card).toHaveValue(TEMP_R3C.id);
+    await expect(page.locator('#support-card-note')).toContainText('Hồi 6 HP thân mỗi 3s từ khi triệu hồi. Thử nghiệm · Hạng nguồn Cực Phẩm (Giáp).');
+    await expect(page.locator('#support-card-price')).toContainText('36 → 56 Vàng · 2.6s → 3.4s CD triệu hồi. Phụ phí +20 Vàng / +0.8s CD.');
+    await page.getByRole('button', { name: 'Gỡ #40 Chấn động' }).click();
+    await expect(page.locator('#support-card-price')).toContainText('36 → 44 Vàng · 2.6s → 2.9s CD triệu hồi. Phụ phí +8 Vàng / +0.3s CD.');
+    await expect(page.locator('#custom-stats')).toContainText('Giá 44 Vàng · CD 2.9s');
+    await expect(slot('player', 0)).not.toContainText(mark);
+    await activate('#apply-custom');
+    for (const side of ['player', 'bot'] as const) {
+      await expect(slot(side, 0)).toContainText(mark);
+      await expect(slot(side, 0).locator('.slot-price')).toHaveText('44 Vàng · 2.9s CD');
+      await expect(slot(side, 0)).not.toContainText('#40');
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath('preview.png') });
+    for (const index of [1, 2, 3, 4]) {
+      await editorSlot.selectOption(String(index));
+      await expect(card).toHaveValue('');
+      await expect(slot('player', index)).not.toContainText(mark);
+    }
+    await editorSlot.selectOption('0');
+    await weapon.selectOption('war_hammer');
+    await expect(card).toHaveValue(TEMP_R3C.id);
+    expect(await card.locator(`option[value="${TEMP_R3A.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
+    await armor.selectOption('');
+    await expect(card).toHaveValue('');
+    await expect(card).toBeDisabled();
+    await expect(page.locator('#draft-status')).toContainText('Đã bỏ Tái tạo khỏi nháp vì thiếu Giáp');
+    await armor.selectOption('light_armor');
+    await expect(card).toHaveValue('');
+    await expect(slot('player', 0)).toContainText(mark);
+
+    await activate('#start');
+    await expect(card).toBeDisabled();
+    await activate('#summon');
+    await expect(slot('player', 0)).toHaveAttribute('data-state', 'cooling');
+    const battlefield = page.locator('#battlefield canvas');
+    await expect.poll(async () => JSON.parse((await battlefield.getAttribute('data-rigs')) ?? '[]') as RigReading[]).toContainEqual(
+      expect.objectContaining({ weaponId: 'mace', armor: 'chain_armor', facing: 'right' }),
+    );
+    if (!mobile) {
+      // Keep browser frames running while the scene sees a hidden document.
+      const [before, after] = await page.evaluate(async () => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        const readGold = () => document.getElementById('gold')!.textContent;
+        const before = readGold();
+        await new Promise(resolve => setTimeout(resolve, 450));
+        const after = readGold();
+        Reflect.deleteProperty(document, 'hidden');
+        return [before, after];
+      });
+      expect(after).toEqual(before);
+    }
+    await page.locator('#player-slots').screenshot({ path: info.outputPath('combat-slots.png') });
+    await activate('#start');
+    await activate('#setup');
+    await expect(card).toHaveValue(TEMP_R3C.id);
+    await expect(armor).toHaveValue('chain_armor');
+    await page.locator('#battle-mode').selectOption('raid');
+    await expect(page.locator('#bot-slots')).not.toContainText(mark);
+    await card.selectOption(TEMP_R3A.id);
+    await expect(slot('player', 0)).toContainText(mark);
+    await activate('#apply-custom');
+    await expect(slot('player', 0)).toContainText('#40 Chấn động');
+    await expect(slot('player', 0)).toContainText(mark);
+    await expect(slot('player', 0).locator('.slot-price')).toHaveText('56 Vàng · 3.4s CD');
+    await activate('#clear-custom');
+    await expect(slot('player', 0)).toHaveAttribute('data-unit-type', 'sword');
+    await armor.selectOption('light_armor'); await card.selectOption(TEMP_R3C.id); await activate('#apply-custom');
+    await page.reload();
+    await expect(page.locator('#battle-mode')).toHaveValue('solo');
+    await expect(slot('player', 0)).toHaveAttribute('data-unit-type', 'sword');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('R3D browser', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop keyboard'} Hấp huyết draft, replacement, spawn and replay`, async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await gotoAnalysis(page);
+    const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+    const card = page.getByLabel('Thẻ hỗ trợ');
+    const weapon = page.locator('#custom-weapon');
+    const armor = page.locator('#custom-armor');
+    const editorSlot = page.locator('#custom-slot');
+    const slot = (side: 'player' | 'bot', index: number) => page.locator(`#${side}-slots .slot`).nth(index);
+    const mark = '#41 Hấp huyết';
+    await activate('#workshop summary');
+    await expect(card).toBeDisabled();
+    await weapon.selectOption('club');
+    expect(await card.locator(`option[value="${TEMP_R3D.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
+    await weapon.selectOption('mace');
+    if (mobile) await card.selectOption(TEMP_R3D.id);
+    else { await card.focus(); await expect(card).toBeFocused(); await card.press('ArrowDown'); }
+    await expect(card).toHaveValue(TEMP_R3D.id);
+    await expect(page.locator('#visual-behavior')).toHaveText('Đòn cơ bản · Đơn mục tiêu');
+    await expect(page.locator('#support-card-note')).toContainText('Thẻ đang gắn · #41 Hấp huyết. Hồi HP thân bằng 20% sát thương thực lên HP thân lính địch');
+    await expect(page.locator('#support-card-note')).toContainText('Thử nghiệm · Hạng nguồn Cực Phẩm (Vũ khí).');
+    await expect(page.locator('#support-card-price')).toContainText('30 → 40 Vàng · 2.6s → 2.9s CD triệu hồi. Phụ phí +10 Vàng / +0.3s CD.');
+    await expect(slot('player', 0)).not.toContainText(mark);
+    await expect(page.locator('#custom-stats')).toContainText('Giá 40 Vàng · CD 2.9s');
+    await activate('#apply-custom');
+    for (const side of ['player', 'bot'] as const) {
+      await expect(slot(side, 0)).toContainText(mark);
+      await expect(slot(side, 0).locator('.slot-price')).toHaveText('40 Vàng · 2.9s CD');
+    }
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath('preview.png') });
+    for (const index of [1, 2, 3, 4]) {
+      await editorSlot.selectOption(String(index));
+      await expect(card).toHaveValue('');
+      await expect(slot('player', index)).not.toContainText(mark);
+    }
+    await editorSlot.selectOption('0');
+    await weapon.selectOption('war_hammer');
+    await expect(card).toBeDisabled();
+    await expect(card).toHaveValue('');
+    await expect(page.locator('#draft-status')).toContainText('Đã bỏ Hấp huyết khỏi nháp vì thẻ cần Mace.');
+    await weapon.selectOption('mace');
+    await expect(card).toHaveValue('');
+    await expect(slot('player', 0)).toContainText(mark);
+
+    await activate('#start');
+    await activate('#summon');
+    await expect(slot('player', 0)).toHaveAttribute('data-state', 'cooling');
+    const battlefield = page.locator('#battlefield canvas');
+    await expect.poll(async () => JSON.parse((await battlefield.getAttribute('data-rigs')) ?? '[]') as RigReading[]).toContainEqual(
+      expect.objectContaining({ weaponId: 'mace', facing: 'right' }),
+    );
+    if (!mobile) {
+      const goldWhileHidden = await page.evaluate(async () => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        const current = () => document.getElementById('gold')!.textContent;
+        const before = current();
+        await new Promise(resolve => setTimeout(resolve, 450));
+        const after = current();
+        Reflect.deleteProperty(document, 'hidden');
+        return [before, after];
+      });
+      expect(goldWhileHidden[1]).toEqual(goldWhileHidden[0]);
+    }
+    await page.locator('#player-slots').screenshot({ path: info.outputPath('combat-slots.png') });
+    await activate('#start');
+    await expect(slot('player', 0)).toContainText(mark);
+    await activate('#setup');
+    await expect(card).toHaveValue(TEMP_R3D.id);
+    await page.locator('#battle-mode').selectOption('raid');
+    await expect(page.locator('#bot-slots')).not.toContainText(mark);
+
+    await card.selectOption(TEMP_R3A.id); await activate('#apply-custom');
+    await expect(slot('player', 0)).toContainText('#40 Chấn động');
+    await expect(slot('player', 0)).not.toContainText(mark);
+    await expect(slot('player', 0).locator('.slot-price')).toHaveText('42 Vàng · 3.1s CD');
+    await armor.selectOption('light_armor');
+    await card.selectOption(TEMP_R3C.id); await activate('#apply-custom');
+    await expect(slot('player', 0)).toContainText('#57 Tái tạo');
+    await expect(slot('player', 0)).toContainText('#40 Chấn động');
+    await expect(slot('player', 0).locator('.slot-price')).toHaveText('52 Vàng · 3.4s CD');
+    await activate('#clear-custom');
+    await expect(slot('player', 0)).toHaveAttribute('data-unit-type', 'sword');
+    await page.reload();
+    await expect(page.locator('#battle-mode')).toHaveValue('solo');
+    await expect(slot('player', 0)).toHaveAttribute('data-unit-type', 'sword');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('R3D.1 real combat cues', () => {
+  test.use({ hasTouch: true });
+  const cards = [
+    { kind: 'lifesteal', card: TEMP_R3D, weapon: 'mace', shield: false, cap: 3 },
+    { kind: 'regeneration', card: TEMP_R3C, weapon: 'mace', shield: true, cap: 6 },
+    { kind: 'shockwave', card: TEMP_R3A, weapon: 'club', shield: true, cap: 0 },
+  ] as const;
+  for (const mobile of [false, true]) for (const scenario of cards) {
+    test(`${mobile ? 'mobile' : 'desktop'} ${scenario.kind} appears on a paid Raid summon`, async ({ page }, info) => {
+      const errors = observe(page);
+      const capture = `${mobile ? 'mobile' : 'desktop'}-${scenario.kind}`;
+      await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+      if (mobile) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await gotoAnalysis(page);
+      const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+      await activate('#workshop summary');
+      await page.locator('#custom-weapon').selectOption(scenario.weapon);
+      await page.locator('#custom-armor').selectOption('heavy_armor');
+      if (scenario.shield) await page.locator('#custom-offhand').selectOption('shield');
+      await page.locator('#custom-support-card').selectOption(scenario.card.id);
+      await expect(page.locator('#visual-behavior')).toHaveText('Đòn cơ bản · Đơn mục tiêu');
+      await expect(page.locator('#support-card-note')).toContainText(`Thẻ đang gắn · #${scenario.card.sourceStt} ${scenario.card.name}`);
+      await expect(page.locator('#support-card-price')).toContainText(`+${scenario.card.extraCost} Vàng / +${scenario.card.extraCooldown}s CD`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.locator('.equipment-editor').screenshot({ path: info.outputPath(`${capture}-workshop.png`) });
+      await activate('#apply-custom');
+      await expect(page.locator('#summon .slot-card')).toBeVisible();
+      await expect(page.locator('#bot-slots .slot-card').first()).toHaveText(`#${scenario.card.sourceStt} ${scenario.card.name}`);
+      await page.locator('#battle-mode').selectOption('raid');
+      await expect(page.locator('#bot-slots .slot-card:visible')).toHaveCount(0);
+      await activate('#start');
+      await activate('#summon');
+      const visible = await page.waitForFunction(kind => {
+        const canvas = document.querySelector<HTMLCanvasElement>('#battlefield canvas')!;
+        const cues = JSON.parse(canvas.dataset.cardEffects ?? '[]');
+        const cue = cues.find((entry: { kind: string; side: string }) => entry.kind === kind && entry.side === 'friendly');
+        if (!cue) return false;
+        // Pause through the existing hidden-tab gate only after the live engine renders the cue.
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        return { cue, cues, labels: JSON.parse(canvas.dataset.labels ?? '[]'), width: canvas.width, height: canvas.height };
+      }, scenario.kind, { timeout: 14000 });
+      const proof = await visible.jsonValue();
+      assert.ok(proof);
+      if (scenario.kind === 'shockwave') {
+        expect(proof.cue.secondaryCount).toBeGreaterThan(0);
+        expect(proof.cue.text).toBe(`Chấn động · ${proof.cue.secondaryCount} lính`);
+      } else {
+        expect(proof.cue.amount).toBeGreaterThan(0);
+        expect(proof.cue.amount).toBeLessThanOrEqual(scenario.cap);
+        expect(proof.cue.text).toBe(`${scenario.kind === 'lifesteal' ? '♥ Hấp huyết' : '✦ Tái tạo'} +${proof.cue.amount} HP`);
+      }
+      expect(proof.cues.length).toBeLessThanOrEqual(6);
+      for (const cue of proof.cues) {
+        expect(cue.x).toBeGreaterThanOrEqual(0);
+        expect(cue.x + cue.width).toBeLessThanOrEqual(proof.width);
+        expect(cue.y + cue.height).toBeLessThanOrEqual(proof.height);
+        for (const label of proof.labels) {
+          expect(cue.x + cue.width <= label.x || label.x + label.width <= cue.x
+            || cue.y + cue.height <= label.y || label.y + label.height <= cue.y).toBe(true);
+        }
+      }
+      const canvas = page.locator('#battlefield canvas');
+      await canvas.screenshot({ path: info.outputPath(`${capture}-combat.png`) });
+      writeFileSync(info.outputPath(`${capture}-cue.json`), JSON.stringify(proof, null, 2) + '\n');
+      await info.attach('visible-cue', { body: JSON.stringify(proof), contentType: 'application/json' });
+      await expect(canvas).toHaveAttribute('data-card-effects', JSON.stringify(proof.cues));
+      await activate('#start');
+      await expect(canvas).toHaveAttribute('data-card-effects', '[]');
+      await expect(canvas).toHaveAttribute('data-card-cue-count', '0');
+      await page.evaluate(() => Reflect.deleteProperty(document, 'hidden'));
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(errors).toEqual([]);
+    });
+  }
+});
+
+test.describe('R3F live elemental cues', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) for (const [id, stt, sourceType, gold, cd] of r3fCards) {
+    test(`${mobile ? 'mobile' : 'desktop'} #${stt} renders after a paid hit`, async ({ page }, info) => {
+      const errors = observe(page);
+      await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+      if (mobile) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await gotoAnalysis(page);
+      const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+      const card = page.locator('#custom-support-card'), slot = page.locator('#custom-slot');
+      const weapon = page.locator('#custom-weapon'), armor = page.locator('#custom-armor');
+      const accessory = page.locator('#custom-accessory'), offHand = page.locator('#custom-offhand');
+      const attack = sourceType === 'Vũ khí';
+      const element = id.startsWith('fire') ? 'fire' : 'ice';
+      const playerSlot = stt === 21 ? 3 : 0;
+      const prefix = `${mobile ? 'mobile' : 'desktop'}-${stt}`;
+      await activate('#workshop summary');
+      if (!attack) {
+        // Solo shares applied slots. Reserve the protected slot for Player and give Bot paid enchant choices.
+        for (const index of [1, 2, 3, 4]) {
+          await slot.selectOption(String(index));
+          await weapon.selectOption('club');
+          await card.selectOption(element === 'fire' ? 'fire_enchant_20' : 'ice_enchant_21');
+          await activate('#apply-custom');
+        }
+      }
+      await slot.selectOption(String(playerSlot));
+      // Give the Raid target time to survive the first fire tick and still be visibly burning.
+      await weapon.selectOption(stt === 20 ? 'club' : 'mace');
+      if (!attack) {
+        await expect(card.locator(`option[value="${id}"]`)).toHaveAttribute('disabled', '');
+        if (sourceType === 'Giáp') await expect(card.locator(`option[value="${id}"]`)).toContainText('Giáp');
+        else await expect(card.locator(`option[value="${id}"]`)).toContainText('Phụ kiện');
+      }
+      await armor.selectOption('heavy_armor');
+      await accessory.selectOption('vital_charm');
+      if (!attack) await offHand.selectOption('shield');
+      await card.selectOption(id);
+      await expect(page.locator('#support-card-note')).toContainText('TEMP_R3F');
+      await expect(page.locator('#support-card-note')).toContainText(`#${stt}`);
+      await expect(page.locator('#support-card-price')).toContainText(`+${gold} Vàng / +${cd}s CD`);
+      await activate('#apply-custom');
+      const summon = playerSlot ? `#summon-${playerSlot + 1}` : '#summon';
+      await expect(page.locator(`${summon} .slot-card`)).toBeVisible();
+      if (attack) {
+        await page.locator('#battle-mode').selectOption('raid');
+        await expect(page.locator('#bot-slots .slot-card:visible')).toHaveCount(0);
+      }
+      await page.locator('.equipment-editor').screenshot({ path: info.outputPath(`${prefix}-workshop.png`) });
+      await activate('#start');
+      await activate(summon);
+      const canvas = page.locator('#battlefield canvas');
+      if (attack && element === 'fire') {
+        const hit = await page.waitForFunction(({ side, element }) => {
+          const cues = JSON.parse(document.querySelector<HTMLCanvasElement>('#battlefield canvas')!.dataset.cardEffects ?? '[]');
+          return cues.find((cue: { kind: string; element: string; side: string }) => cue.kind === 'elemental-hit' && cue.side === side && cue.element === element);
+        }, { side: 'enemy', element }, { timeout: 14000 });
+        expect((await hit.jsonValue()).amount).toBeGreaterThan(0);
+      }
+      const kind = attack ? (element === 'fire' ? 'burn' : 'freeze') : 'resistance';
+      const result = await page.waitForFunction(({ kind, element, side }) => {
+        const node = document.querySelector<HTMLCanvasElement>('#battlefield canvas')!;
+        const cues = JSON.parse(node.dataset.cardEffects ?? '[]');
+        const cue = cues.find((entry: { kind: string; element: string; side: string }) => entry.kind === kind && entry.element === element && entry.side === side);
+        if (!cue) return false;
+        const rigs = JSON.parse(node.dataset.rigs ?? '[]') as RigReading[];
+        const rig = rigs.find(entry => entry.id === cue.unitId);
+        if (!rig || (kind !== 'resistance' && !rig.actorTexture.endsWith(`-a${rig.actorFrame}-${kind}`))) return false;
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        return { cue, cues, rig, rigs, canvas: [node.width, node.height] };
+      }, { kind, element, side: attack ? 'enemy' : 'friendly' }, { timeout: 17000 });
+      const proof = await result.jsonValue();
+      assert.ok(proof);
+      expect(proof.cues.length).toBeLessThanOrEqual(6);
+      expect(proof.cue.text).toContain(kind === 'burn' ? 'Thiêu đốt' : kind === 'freeze' ? 'Đóng băng' : 'Kháng');
+      if (kind === 'resistance') {
+        expect(proof.cue.amount).toBe(sourceType === 'Giáp'
+          ? (element === 'fire' ? .75 : .5) : (element === 'fire' ? .45 : .3));
+        expect(proof.rig).toMatchObject({ facing: 'right', weaponId: 'mace', armor: 'heavy_armor', accessory: 'vital_charm' });
+        if (proof.cue.prevented) expect(proof.rig.actorTexture).toBe('lf-actor');
+      } else {
+        expect(proof.rig.facing).toBe('left');
+        expect(proof.rigs.find(rig => rig.id === 0)?.actorTexture).toBe('lf-actor');
+        if (kind === 'freeze') {
+          expect(proof.cue.duration).toBe(.4);
+          expect(proof.cues.some((cue: CardEffect) => cue.kind === 'elemental-hit'
+            && cue.element === element && cue.side === 'enemy' && cue.unitId === proof.cue.unitId && cue.amount > 0)).toBe(true);
+        } else expect(proof.cue.amount).toBe(1);
+      }
+      await canvas.screenshot({ path: info.outputPath(`${prefix}-combat.png`) });
+      writeFileSync(info.outputPath(`${prefix}-cue.json`), JSON.stringify(proof, null, 2) + '\n');
+      await activate('#start');
+      await expect(canvas).toHaveAttribute('data-card-cue-count', '0');
+      await expect(canvas).toHaveAttribute('data-rig-count', '0');
+      await page.evaluate(() => Reflect.deleteProperty(document, 'hidden'));
+      await expect(page.locator(`${summon} .slot-card`)).toContainText(`#${stt}`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(errors).toEqual([]);
+    });
+  }
+});
+
+test.describe('R3G live elemental cues', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) for (const [id, stt, category, gold, cd] of r3gCards) {
+    test(`${mobile ? 'mobile' : 'desktop'} #${stt} applies from Xưởng and renders after a paid summon`, async ({ page }, info) => {
+      const errors = observe(page);
+      await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+      if (mobile) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await gotoAnalysis(page);
+      const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+      const card = page.locator('#custom-support-card'), slot = page.locator('#custom-slot');
+      const weapon = page.locator('#custom-weapon'), armour = page.locator('#custom-armor');
+      const accessory = page.locator('#custom-accessory'), offHand = page.locator('#custom-offhand');
+      const element = id.split('_')[0];
+      const attack = category === 'Vũ khí';
+      const cast = r3gCards.find(([candidate, , type]) => type === 'Vũ khí' && candidate.startsWith(`${element}_`))![0];
+      const prefix = `${mobile ? 'mobile' : 'desktop'}-${stt}`;
+      await activate('#workshop summary');
+      if (!attack) {
+        // Solo mirrors paid enchant options. Player buys only the protected slot.
+        for (const index of [1, 2, 3, 4]) {
+          await slot.selectOption(String(index));
+          await weapon.selectOption('club');
+          await card.selectOption(cast);
+          await activate('#apply-custom');
+        }
+      }
+      await slot.selectOption(attack ? '3' : '0');
+      const option = card.locator(`option[value="${id}"]`);
+      if (attack) {
+        await weapon.selectOption('war_hammer');
+        await expect(option).toHaveAttribute('disabled', '');
+      }
+      await weapon.selectOption('mace');
+      if (!attack) {
+        await (category === 'Giáp' ? accessory.selectOption('vital_charm') : armour.selectOption('heavy_armor'));
+        await expect(option).toHaveAttribute('disabled', '');
+        await expect(option).toContainText(category);
+      }
+      await armour.selectOption('heavy_armor');
+      await accessory.selectOption('vital_charm');
+      if (!attack) await offHand.selectOption('shield');
+      await card.selectOption(id);
+      const note = page.locator('#support-card-note');
+      await expect(note).toContainText('TEMP_R3G');
+      await expect(note).toContainText(`#${stt}`);
+      await expect(note).toContainText(`Siêu hiếm (${category})`);
+      await expect(page.locator('#support-card-price')).toContainText(`+${gold} Vàng / +${cd}s CD`);
+      const summon = attack ? '#summon-4' : '#summon';
+      await expect(page.locator(`${summon} .slot-card`)).toBeHidden();
+      await activate('#apply-custom');
+      await expect(page.locator(`${summon} .slot-card`)).toContainText(`#${stt}`);
+      if (attack) {
+        await page.locator('#battle-mode').selectOption('raid');
+        await expect(page.locator('#bot-slots .slot-card:visible')).toHaveCount(0);
+        if (stt === 23) await page.locator('.equipment-editor').screenshot({ path: info.outputPath(`${prefix}-workshop.png`) });
+      }
+      await activate('#start');
+      await activate(summon);
+      const canvas = page.locator('#battlefield canvas');
+      if (attack && element === 'light') {
+        const landed = await page.waitForFunction(element => {
+          const node = document.querySelector<HTMLCanvasElement>('#battlefield canvas')!;
+          const cues = JSON.parse(node.dataset.cardEffects ?? '[]');
+          return cues.find((cue: { kind: string; element: string; side: string }) =>
+            cue.kind === 'elemental-hit' && cue.element === element && cue.side === 'enemy');
+        }, element, { timeout: 14000 });
+        expect((await landed.jsonValue()).amount).toBeGreaterThan(0);
+      }
+      const kind = !attack ? 'resistance' : element === 'electric' ? 'paralysis' : element === 'dark' ? 'curse' : 'light-heal';
+      const result = await page.waitForFunction(({ kind, element, side }) => {
+        const node = document.querySelector<HTMLCanvasElement>('#battlefield canvas')!;
+        const cues = JSON.parse(node.dataset.cardEffects ?? '[]');
+        const cue = cues.find((entry: { kind: string; element?: string; side: string }) => entry.kind === kind
+          && (kind === 'light-heal' || entry.element === element) && entry.side === side);
+        if (!cue) return false;
+        const rigs = JSON.parse(node.dataset.rigs ?? '[]') as RigReading[];
+        const rig = rigs.find(entry => entry.id === cue.unitId);
+        if (!rig || ((kind === 'paralysis' || kind === 'curse') && !rig.actorTexture.endsWith(`-a${rig.actorFrame}-${kind}`))) return false;
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        return { cue, cues, rig, viewport: [innerWidth, innerHeight] };
+      }, { kind, element, side: kind === 'resistance' || kind === 'light-heal' ? 'friendly' : 'enemy' }, { timeout: 16000 });
+      const proof = await result.jsonValue();
+      assert.ok(proof);
+      expect(proof.cues.length).toBeLessThanOrEqual(6);
+      if (kind === 'resistance') {
+        expect(proof.cue.amount).toBe(category === 'Giáp' ? .5 : .3);
+        expect(proof.cue.text).toContain('Kháng');
+        expect(proof.rig).toMatchObject({ facing: 'right', armor: 'heavy_armor', accessory: 'vital_charm' });
+        if (element === 'light') expect(proof.cue.prevented).toBe(false);
+      } else if (kind === 'light-heal') {
+        expect(proof.cue.amount).toBeGreaterThan(0);
+        expect(proof.cue.amount).toBeLessThanOrEqual(2);
+        expect(proof.cue.text).toBe(`✦ Ánh sáng +${proof.cue.amount} HP`);
+        expect(proof.rig.facing).toBe('right');
+      } else {
+        expect(proof.cue.duration).toBe(kind === 'paralysis' ? .25 : 2);
+        expect(proof.cue.text).toContain(kind === 'paralysis' ? 'Tê liệt' : 'Nguyền rủa');
+        expect(proof.rig.facing).toBe('left');
+        // The first hit can be the only proc. Check the damage and the live tint in one frame.
+        expect(proof.cues.some((cue: CardEffect) => cue.kind === 'elemental-hit'
+          && cue.element === element && cue.side === 'enemy' && cue.unitId === proof.cue.unitId && cue.amount > 0)).toBe(true);
+      }
+      await canvas.screenshot({ path: info.outputPath(`${prefix}-combat.png`) });
+      writeFileSync(info.outputPath(`${prefix}-cue.json`), JSON.stringify(proof, null, 2) + '\n');
+      if (kind === 'paralysis') {
+        await page.evaluate(() => Reflect.deleteProperty(document, 'hidden'));
+        await expect.poll(() => canvas.evaluate((node, unitId) => {
+          const rigs = JSON.parse(node.dataset.rigs ?? '[]') as RigReading[];
+          const rig = rigs.find(entry => entry.id === unitId);
+          return Boolean(rig && !rig.actorTexture.endsWith('-paralysis'));
+        }, proof.rig.id)).toBe(true);
+      }
+      await activate('#start');
+      await expect(canvas).toHaveAttribute('data-card-cue-count', '0');
+      await expect(canvas).toHaveAttribute('data-rig-count', '0');
+      await page.evaluate(() => Reflect.deleteProperty(document, 'hidden'));
+      await expect(page.locator(`${summon} .slot-card`)).toContainText(`#${stt}`);
+      if (stt === 23) {
+        await page.reload();
+        await expect(page.locator('.slot-card:visible')).toHaveCount(0);
+        await expect(page.locator('#battle-mode')).toHaveValue('solo');
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test('desktop paid Raid #24 and #20 visibly overlap on the same Bot', async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await gotoAnalysis(page);
+    await page.locator('#workshop summary').press('Enter');
+    for (const [slot, card] of [['3', 'dark_enchant_24'], ['4', 'fire_enchant_20']] as const) {
+      await page.locator('#custom-slot').selectOption(slot);
+      await page.locator('#custom-weapon').selectOption('club');
+      await page.locator('#custom-armor').selectOption('light_armor');
+      await page.locator('#custom-accessory').selectOption('vital_charm');
+      await page.locator('#custom-support-card').selectOption(card);
+      await page.locator('#apply-custom').press('Enter');
+    }
+    await page.locator('#battle-mode').selectOption('raid');
+    await page.locator('#workshop summary').press('Enter');
+    await page.locator('#start').press('Enter');
+    await page.locator('#summon-4').press('Enter');
+    await page.locator('#summon-5').press('Enter');
+    const result = await page.waitForFunction(() => {
+      const node = document.querySelector<HTMLCanvasElement>('#battlefield canvas')!;
+      const cues = JSON.parse(node.dataset.cardEffects ?? '[]');
+      const rigs = JSON.parse(node.dataset.rigs ?? '[]') as RigReading[];
+      const curse = cues.find((cue: { kind: string; side: string }) => cue.kind === 'curse' && cue.side === 'enemy');
+      const burning = rigs.find(rig => rig.id === curse?.unitId && rig.actorTexture.endsWith('-burn'));
+      if (!burning) return false;
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      return { curse, burning, cues };
+    }, undefined, { timeout: 14000 });
+    const proof = await result.jsonValue();
+    assert.ok(proof);
+    expect(proof.curse.duration).toBe(2);
+    expect(proof.burning.facing).toBe('left');
+    await page.locator('#battlefield canvas').screenshot({ path: info.outputPath('desktop-overlap-combat.png') });
+    writeFileSync(info.outputPath('desktop-overlap-cue.json'), JSON.stringify(proof, null, 2) + '\n');
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('Visual Card Library V2', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test((mobile ? 'mobile' : 'desktop') + ' browses all 18 illustrated cards without touching the draft', async ({ page }, info) => {
+    const errors = observe(page);
+    const artRequests: string[] = [];
+    page.on('request', req => {
+      if (req.resourceType() === 'image' && /\/card-0\d\d-[^/]+\.png$/.test(new URL(req.url()).pathname)) artRequests.push(req.url());
+    });
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await gotoAnalysis(page);
+    await page.locator('#workshop summary').click();
+    const picker = page.locator('#custom-support-card');
+    await page.locator('#custom-weapon').selectOption('mace');
+    await picker.selectOption('shockwave_40');
+    await page.locator('#custom-armor').selectOption('heavy_armor');
+    await picker.selectOption('regeneration_57');
+    const draft = page.locator('#draft-status'), cost = page.locator('#support-card-price');
+    const initialCost = await cost.textContent();
+    const workshopState = () => page.locator('#gold, #card-sockets, #summon .slot-price, #summon .slot-cooldown, #custom-status').allTextContents();
+    const beforeGallery = await workshopState();
+    await expect(draft).toContainText('Nháp chưa áp dụng');
+    expect(artRequests).toEqual([]);
+
+    const opener = page.locator('#open-card-library');
+    if (mobile) await opener.tap();
+    else await opener.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Thư viện thẻ' });
+    const close = dialog.getByRole('button', { name: 'Đóng', exact: true });
+    await expect(close).toBeFocused();
+    await expect(dialog).toContainText('18 thẻ thử nghiệm · 54 thẻ chưa triển khai');
+    await expect(picker.locator('option')).toHaveCount(19);
+    const tiles = dialog.locator('[data-card-stt]');
+    const ids = [20, 21, 22, 23, 24, 40, 41, 48, 49, 50, 51, 52, 57, 60, 61, 62, 63, 64];
+    expect(await tiles.evaluateAll(nodes => nodes.map(node => +(node.getAttribute('data-card-stt') ?? 0)))).toEqual(ids);
+    expect(new Set(await tiles.locator('strong').allTextContents()).size).toBe(18);
+    await expect(tiles.locator('[data-art="fallback"]')).toHaveCount(0);
+    await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(ids.length);
+    await expect(tiles.locator('img[loading="lazy"][alt=""]')).toHaveCount(ids.length);
+    expect(await tiles.locator('strong').allTextContents()).toEqual([...SUPPORT_CARDS]
+      .sort((a, b) => a.definition.sourceStt - b.definition.sourceStt)
+      .map(({ definition }) => '#' + definition.sourceStt + ' ' + definition.name));
+    const prefix = mobile ? 'mobile' : 'desktop';
+    const scroll = dialog.locator('.card-library-scroll');
+    await expect.poll(() => scroll.evaluate(node => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true);
+    await tiles.last().scrollIntoViewIfNeeded();
+    await expect.poll(() => scroll.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await scroll.evaluate(node => { node.scrollTop = 0; });
+    await dialog.screenshot({ path: info.outputPath(prefix + '-gallery.png') });
+
+    const category = dialog.getByRole('combobox', { name: 'Trang bị', exact: true });
+    const search = dialog.getByRole('searchbox', { name: 'Tìm thẻ' });
+    for (const [position, count] of [['weapon', 7], ['armor', 6], ['accessory', 5]] as const) {
+      await category.selectOption(position);
+      await expect(tiles).toHaveCount(count);
+      await expect(tiles.locator('[data-category="' + position + '"]')).toHaveCount(count);
+      if (position === 'accessory') {
+        await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(count);
+        await expect.poll(() => tiles.locator('img').evaluateAll(images =>
+          images.every(image => (image as HTMLImageElement).naturalWidth === 448))).toBe(true);
+        await tiles.last().scrollIntoViewIfNeeded();
+        const browseTop = await scroll.evaluate(node => node.scrollTop);
+        await tiles.last().click();
+        await expect(dialog.getByRole('heading', { name: '#64 Kháng phép (Bóng tối)' })).toBeFocused();
+        await dialog.getByRole('button', { name: 'Danh sách thẻ' }).click();
+        await expect(tiles.last()).toBeFocused();
+        expect(await scroll.evaluate(node => node.scrollTop)).toBe(browseTop);
+        await scroll.evaluate(node => { node.scrollTop = 0; });
+        await dialog.screenshot({ path: info.outputPath(prefix + '-accessory-gallery.png') });
+      }
+    }
+    await search.fill('#40');
+    await expect(dialog.getByRole('status')).toHaveText('Không tìm thấy thẻ phù hợp.');
+    await category.selectOption('');
+    await search.fill('chan dong');
+    await expect(tiles).toHaveCount(1);
+    await expect(tiles.first()).toHaveAttribute('data-card-stt', '40');
+
+    const entries = [
+      [20, 'card-020-yem-phep-lua', 'Yểm phép (Lửa)', 'Vũ khí', 10, .3],
+      [21, 'card-021-yem-phep-bang', 'Yểm phép (Băng)', 'Vũ khí', 10, .3],
+      [22, 'card-022-yem-phep-dien', 'Yểm phép (Điện)', 'Vũ khí', 10, .3],
+      [23, 'card-023-yem-phep-anh-sang', 'Yểm phép (Ánh sáng)', 'Vũ khí', 10, .3],
+      [24, 'card-024-yem-phep-bong-toi', 'Yểm phép (Bóng tối)', 'Vũ khí', 10, .3],
+      [40, 'card-040-chan-dong', 'Chấn động', 'Vũ khí', 12, .5],
+      [41, 'card-041-hap-huyet', 'Hấp huyết', 'Vũ khí', 10, .3],
+      [48, 'card-048-khang-phep-lua-giap', 'Kháng phép (Lửa)', 'Giáp', 6, .2],
+      [49, 'card-049-khang-phep-bang-giap', 'Kháng phép (Băng)', 'Giáp', 6, .2],
+      [50, 'card-050-khang-phep-dien-giap', 'Kháng phép (Điện)', 'Giáp', 6, .2],
+      [51, 'card-051-khang-phep-anh-sang-giap', 'Kháng phép (Ánh sáng)', 'Giáp', 6, .2],
+      [52, 'card-052-khang-phep-bong-toi-giap', 'Kháng phép (Bóng tối)', 'Giáp', 6, .2],
+      [57, 'card-057-tai-tao', 'Tái tạo', 'Giáp', 8, .3],
+      [60, 'card-060-khang-phep-lua-phu-kien', 'Kháng phép (Lửa)', 'Phụ kiện', 5, .2, /dây chuyền đá đỏ.*lửa/],
+      [61, 'card-061-khang-phep-bang-phu-kien', 'Kháng phép (Băng)', 'Phụ kiện', 5, .2, /dây chuyền.*bông tuyết.*băng xanh/],
+      [62, 'card-062-khang-phep-dien-phu-kien', 'Kháng phép (Điện)', 'Phụ kiện', 5, .2, /Nhẫn vàng.*tia điện/],
+      [63, 'card-063-khang-phep-anh-sang-phu-kien', 'Kháng phép (Ánh sáng)', 'Phụ kiện', 5, .2, /mặt trời.*ngọc sáng/],
+      [64, 'card-064-khang-phep-bong-toi-phu-kien', 'Kháng phép (Bóng tối)', 'Phụ kiện', 5, .2, /trăng khuyết.*đá tím.*bóng tối/],
+    ] as const;
+    for (const [stt, stem, name, type, gold, cd, alt] of entries) {
+      await search.fill('#' + stt);
+      const tile = tiles.first();
+      const thumbnail = tile.locator('img');
+      await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(448);
+      expect(Math.round((await tile.locator('.card-art').boundingBox())!.width)).toBe(mobile ? 64 : 96);
+      await tile.click();
+      await expect(dialog.getByRole('heading', { name: '#' + stt + ' ' + name })).toBeFocused();
+      const image = dialog.locator('#card-detail-art img');
+      await expect(image).toHaveAttribute('alt', alt ?? /.+/);
+      await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalHeight)).toBe(448);
+      expect(await image.evaluate((node: HTMLImageElement) => new URL(node.currentSrc).pathname))
+        .toMatch(new RegExp('^/laneforge-game/(?:src/assets/cards/|assets/)' + stem + '(?:-[A-Za-z0-9_-]+)?\\.png$'));
+      await expect(dialog.locator('#card-detail-art figcaption')).toHaveText('Minh họa AI tạm');
+      await expect(dialog.locator('#card-detail-source')).toHaveText(type + ' · Hạng nguồn ' + ([40, 41, 57].includes(stt) ? 'Cực Phẩm' : 'Siêu hiếm'));
+      await expect(dialog.locator('#card-detail-gold')).toHaveText('+' + gold + ' Vàng');
+      await expect(dialog.locator('#card-detail-cd')).toHaveText('+' + cd + 's');
+      await expect(dialog.locator('#card-detail-draft')).toContainText('Nháp hiện tại');
+      if (stt === 40) await expect(dialog.locator('#card-detail-eligibility')).toContainText('Morning Star');
+      if (stt === 41) await expect(dialog.locator('#card-detail-effect')).toContainText('20% sát thương thực lên HP thân');
+      if (stt === 23 || stt === 57) await expect(dialog.locator('#card-detail-effect')).toContainText('HP Regen chung');
+      if (stt >= 48 && stt <= 52) await expect(dialog.locator('#card-detail-effect')).toContainText('Giảm 25% sát thương');
+      if (type === 'Phụ kiện') {
+        await expect(dialog.locator('#card-detail-effect')).toContainText('Giảm 15% sát thương');
+        await expect(dialog.locator('#card-detail-eligibility')).toContainText('Có phụ kiện hợp lệ');
+      }
+      expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await dialog.screenshot({ path: info.outputPath(prefix + '-detail-' + stt + '.png') });
+      await dialog.getByRole('button', { name: 'Danh sách thẻ' }).click();
+      await expect(tile).toBeFocused();
+    }
+    await search.fill('#24');
+    await tiles.first().click();
+    await expect(dialog.locator('#card-detail-effect')).toContainText('Giảm 10% mọi hồi HP');
+    await expect(dialog).toContainText('Sốc nhiệt chỉ bật trong fixture kiểm thử');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+    await opener.click();
+    await page.mouse.click(3, 3);
+    await expect(dialog).toBeVisible();
+    await close.click();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+    await expect(cost).toHaveText(initialCost!);
+    expect(await workshopState()).toEqual(beforeGallery);
+    await expect(picker).toHaveValue('regeneration_57');
+    await expect(draft).toContainText('Nháp chưa áp dụng');
+    await expect(page.locator('#summon .slot-card')).toBeHidden();
+    await page.locator('#card-sockets').screenshot({ path: info.outputPath(prefix + '-sockets.png') });
+    await page.locator('#apply-custom').click();
+    await expect(page.locator('#summon .slot-card')).toContainText('#40');
+    await expect(page.locator('#summon .slot-card')).toContainText('#57');
+    await page.locator('#custom-slot').selectOption('1');
+    await expect(picker).toHaveValue('');
+    await page.locator('#custom-slot').selectOption('0');
+    await expect(page.locator('#card-sockets')).toContainText('#57');
+    await page.locator('#clear-custom').click();
+    await expect(page.locator('#summon .slot-card')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+    const urls = [...new Set(artRequests)];
+    expect(urls).toHaveLength(ids.length);
+    writeFileSync(info.outputPath(prefix + '-art-urls.json'), JSON.stringify(urls, null, 2));
+  });
+
+  test('uses the elemental icon when a mapped artwork cannot decode', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(/\/card-060-khang-phep-lua-phu-kien(?:-[\w-]+)?\.png$/, route => route.fulfill({
+      status: 200, contentType: 'image/png', body: 'invalid image',
+    }));
+    await gotoAnalysis(page);
+    await page.locator('#workshop summary').click();
+    await page.locator('#open-card-library').click();
+    const tile = page.locator('[data-card-stt="60"]');
+    await tile.scrollIntoViewIfNeeded();
+    await expect(tile.locator('[data-art="fallback"][data-motif="fire"][data-category="accessory"]')).toBeVisible();
+    await expect(tile.locator('.card-art-status')).toContainText('Ảnh V2 chưa khả dụng');
+    await expect(tile.locator('img')).toHaveCount(0);
+    await tile.click();
+    await expect(page.locator('#card-detail-art [data-art="fallback"][data-motif="fire"]')).toBeVisible();
+    await expect(page.locator('#card-detail-art figcaption')).toContainText('Icon dự phòng');
+    await expect(page.locator('#card-detail-effect')).toContainText('thiêu đốt');
+    await page.getByRole('dialog').screenshot({ path: info.outputPath('mobile-broken-art-fallback.png') });
+  });
+});
+
+test.describe('Alignment workshop', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'} drafts, applies, pays and replays cards on three equipped items`, async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await gotoAnalysis(page);
+    const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+    const card = page.locator('#custom-support-card');
+    await activate('#workshop summary');
+    await page.locator('#custom-weapon').selectOption('mace');
+    await card.selectOption('light_enchant_23');
+    await page.locator('#custom-armor').selectOption('heavy_armor');
+    await card.selectOption('regeneration_57');
+    await page.locator('#custom-accessory').selectOption('vital_charm');
+    await card.selectOption('fire_accessory_60');
+    const rows = page.locator('#card-sockets');
+    await expect(rows.locator('[data-position="weapon"]')).toContainText('1/1 ô');
+    await expect(rows.locator('[data-position="armor"]')).toContainText('1/1 ô');
+    await expect(rows.locator('[data-position="accessory"]')).toContainText('1/1 ô');
+    await expect(page.locator('#support-card-price')).toContainText('+23 Vàng / +0.8s CD');
+    await expect(page.locator('#summon .slot-card')).toBeHidden();
+    await activate('#apply-custom');
+    const player = page.locator('#summon .slot-card'), enemy = page.locator('#bot-slots .slot-card').first();
+    for (const id of [23, 57, 60]) {
+      await expect(player).toContainText(`#${id}`);
+      await expect(enemy).toContainText(`#${id}`);
+    }
+    const prefix = mobile ? 'mobile' : 'desktop';
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath(`${prefix}-sockets.png`) });
+    await activate('#start');
+    await activate('#summon');
+    await expect(page.locator('#allies')).toHaveText('1');
+    await expect(page.locator('#summon')).toHaveAttribute('data-state', 'cooling');
+    await expect(page.locator('#battlefield canvas')).toHaveAttribute('data-rig-count', /[1-9]/);
+    await expect(page.locator('#battlefield canvas')).toHaveAttribute('data-card-effects', /"element":"light"/, { timeout: 15_000 });
+    await page.locator('.battle-panel').screenshot({ path: info.outputPath(`${prefix}-solo-playtest.png`) });
+    await activate('#start');
+    await expect(player).toContainText('#57');
+    await expect(player).toContainText('#60');
+    await activate('#setup');
+    await page.getByRole('button', { name: /Gỡ #57/ }).click();
+    await expect(rows.locator('[data-position="armor"]')).toContainText('0/1 ô');
+    await expect(page.locator('#support-card-price')).toContainText('+15 Vàng / +0.5s CD');
+    await expect(player).toContainText('#57');
+    await activate('#apply-custom');
+    await expect(player).not.toContainText('#57');
+    await page.reload();
+    await expect(page.locator('#summon .slot-card')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
 
 test('R4A mode selection locks during play and replay, and returning to Solo restores the baseline trace', () => {
   const battle = new Battle(), solo = new Battle();
@@ -1045,6 +3334,20 @@ test.describe('R4A.2 Commander bank deadline', () => {
       const before = retarget(battle, schedule, 16.25, false);
       expect(retarget(battle, schedule, 16.25, false)).toEqual(before);
       retarget(battle, schedule, 16.25, true);
+    }
+  });
+
+  test('R3B applying and removing Chấn động preserves the deadline after retargeting', () => {
+    for (const schedule of schedules) {
+      const battle = commander();
+      const plain = retarget(battle, schedule, 16.25, true);
+      for (const { weapon } of shockwaveCases) {
+        battle.prepare(); assert.ok(battle.setCustomBuild(3, withShockwave(build(weapon))));
+        const equipped = retarget(battle, schedule, 16.25, true);
+        expect([equipped.start, equipped.bought]).toEqual([plain.start, plain.bought]);
+        battle.prepare(); assert.ok(battle.clearCustomBuild(3));
+        expect(retarget(battle, schedule, 16.25, true)).toEqual(plain);
+      }
     }
   });
 
@@ -1274,10 +3577,13 @@ test.describe('R4B browser', () => {
   test.use({ hasTouch: true });
   for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'} challenge roster, combat, replay and setup`, async ({ page }, info) => {
     const errors = observe(page);
-    await page.addInitScript(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":2}'));
+    await page.addInitScript(() => {
+      localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":2}');
+      localStorage.setItem('laneforge.ui-mode', 'dev');
+    });
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
     if (!mobile) await page.clock.install();
-    await page.goto('./');
+    await gotoAnalysis(page);
     const mode = page.locator('#battle-mode'), status = page.locator('#battle-status');
     const botSlots = page.locator('#bot-slots .slot');
     const playerFirst = page.locator('#player-slots .slot').first();
@@ -1290,7 +3596,7 @@ test.describe('R4B browser', () => {
       await mode.selectOption(value);
       await expect(status).toContainText(BATTLE_MODES[value].name);
       await expect(page.locator('#mode-description')).toHaveText(BATTLE_MODES[value].description);
-      await expect(page.locator('#mode-loadout')).toHaveText('Mỗi ải PvE có năm slot Bot riêng.');
+      await expect(page.locator('#mode-loadout')).toContainText('Mỗi ải PvE có năm slot Bot riêng.');
       await expect(page.locator('#bot-title')).toContainText(BATTLE_MODES[value].name);
       expect(await botSlots.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.unitType))).toEqual(challengeSlots[value]);
     }
@@ -1331,6 +3637,7 @@ test.describe('R4B browser', () => {
           && ((rig.weaponId === 'sabre' && rig.appearanceId === 'actor_3_6' && rig.accessory === 'whetstone')
             || (rig.weaponId === 'short_sword' && rig.appearanceId === 'actor_2_7' && rig.accessory === 'swift_charm'))),
       };
+
     }), { timeout: 10_000 }).toEqual({ fighting: true, player: true, bot: true });
     await page.locator('.battle-panel').screenshot({ path: info.outputPath('combat.png') });
     if (!mobile) {
@@ -1357,6 +3664,405 @@ test.describe('R4B browser', () => {
   });
 });
 
+test('R3-18 seeded PvE picks legal stage variants, preserves replay and rejects a full mirror', () => {
+  const hash = (b: Battle) => createHash('sha256').update(JSON.stringify(b.challengeRoster)).digest('hex');
+  for (const mode of ['raid', 'line', 'command'] as const) {
+    const hashes = new Set<string>();
+    const signatures = new Set<string>();
+    for (const seed of [0, 1, 2, 3]) {
+      const b = new Battle();
+      expect(b.setMode(mode)).toBe(true);
+      b.start(seed);
+      const roster = b.challengeRoster!;
+      expect(Object.isFrozen(roster.slots)).toBe(true);
+      expect(roster).toMatchObject({ mode, seed, variant: seed });
+      const signature = JSON.stringify(roster.slots);
+      hashes.add(hash(b));
+      signatures.add(signature);
+      expect(roster.slots).toHaveLength(5);
+      expect(roster.slots.filter(slot => slot.custom).length).toBeGreaterThan(0);
+      expect(roster.slots.filter(slot => !slot.custom).length).toBeGreaterThan(0);
+      expect(roster.slots.some(slot => profileCards(slot.custom).length > 0)).toBe(seed !== 0);
+      for (const [slot, { custom, kind }] of roster.slots.entries()) {
+        const expected = custom ? compileBuild(custom.build) : TEMP_R1D_UNITS[kind];
+        expect(b.getSideSlotProfile('enemy', slot)).toEqual(expected);
+        if (custom) expect(validateBuild(custom.build).valid).toBe(true);
+        expect(expected.cost).toBeLessThanOrEqual(DEMO.maxGold);
+        expect(b.gold.enemy).toBe(DEMO.initialGold);
+        expect(b.summon('enemy', slot)).toBe(true);
+        expect(b.gold.enemy).toBe(DEMO.initialGold - expected.cost);
+        expect(b.cooldowns.enemy[slot]).toBe(expected.cooldown);
+        expect(b.units[0].profile).toBe(custom);
+        b.start(seed + 1); // A seed supplied during Replay cannot replace the active roster.
+        expect(b.challengeRoster).toBe(roster);
+      }
+      const second = new Battle();
+      second.setMode(mode);
+      second.start(seed);
+      expect(second.challengeRoster).toEqual(roster);
+      b.prepare();
+      b.start(seed + 1);
+      expect(b.challengeRoster?.seed).toBe(seed + 1);
+    }
+    expect(hashes.size).toBe(4);
+    expect(signatures.size).toBe(4);
+
+    const candidate = new Battle();
+    candidate.setMode(mode);
+    candidate.start(3);
+    const original = candidate.challengeRoster!.slots;
+    const unused = UNIT_KINDS.filter(kind => !original.some(slot => !slot.custom && slot.kind === kind));
+    const changed = new Battle();
+    changed.setMode(mode);
+    expect(changed.setLoadout(original.map(slot => slot.custom ? unused.shift()! : slot.kind))).toBe(true);
+    for (const [slot, { custom }] of original.entries()) if (custom) expect(changed.setCustomBuild(slot, custom.build)).toBe(true);
+    changed.start(3);
+    expect(changed.challengeRoster).toMatchObject({ seed: 3, variant: 0 });
+  }
+});
+
+test('R3-18 Solo mirrors all five full builds with independent summons and no PvE seed', () => {
+  const b = new Battle();
+  for (const [slot, [weapon, card]] of ([
+    ['mace', 'dark_enchant_24'], ['club', 'fire_enchant_20'], ['arming_sword', 'electric_enchant_22'],
+    ['morning_star', 'shockwave_40'], ['mace', 'lifesteal_41'],
+  ] as const).entries()) {
+    expect(b.setCustomBuild(slot, { ...equipped(weapon, true, 'chain_armor', 'vital_charm'),
+      cardSockets: { weapon: [card], armor: ['regeneration_57'], accessory: ['ice_accessory_61'] } })).toBe(true);
+  }
+  for (const seed of [0, 3, 99]) {
+    b.start(seed);
+    expect(b.challengeRoster).toBeUndefined();
+    for (let slot = 0; slot < 5; slot++) {
+      expect(b.getSideSlotKind('enemy', slot)).toBe(b.getSideSlotKind('friendly', slot));
+      expect(b.getSideSlotProfile('enemy', slot)).toBe(b.getSideSlotProfile('friendly', slot));
+    }
+    expect(b.summon('friendly', 1)).toBe(true);
+    expect(b.summon('enemy', 3)).toBe(true);
+    expect(b.units.map(unit => unit.sourceSlot)).toEqual([1, 3]);
+    expect(b.cooldowns.friendly[3]).toBe(0);
+    expect(b.cooldowns.enemy[1]).toBe(0);
+  }
+});
+
+test('R3-18 seeded PvE replays the same combat, including card cues, on both step schedules', () => {
+  for (const mode of ['raid', 'line', 'command'] as const) for (const schedule of r3Schedules) {
+    const b = new Battle();
+    b.setMode(mode);
+    const run = (seed?: number) => {
+      b.start(seed);
+      const digest = createHash('sha256').update(JSON.stringify(b.challengeRoster));
+      for (let frame = 0; b.phase === 'running' && b.elapsed < 45; frame++) {
+        if (frame % 20 === 0) for (const slot of [0, 2, 4, 1, 3]) if (b.summon('friendly', slot)) break;
+        b.step(schedule[frame % schedule.length]);
+        digest.update(JSON.stringify([b, b.cardEffects.events]));
+      }
+      return digest.digest('hex');
+    };
+    expect(run(3)).toBe(run());
+  }
+});
+
+test.describe('R3-18 Player and Dev views', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'} keeps workshop and live combat through both views`, async ({ page }, info) => {
+    test.setTimeout(90_000);
+    const errors = observe(page);
+    const size = mobile ? 'mobile' : 'desktop';
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await page.addInitScript(() => {
+      localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":2}');
+      const random = crypto.getRandomValues.bind(crypto);
+      let seed = 0;
+      crypto.getRandomValues = values => {
+        if (values instanceof Uint32Array && values.length === 1) {
+          values[0] = ++seed;
+          return values;
+        }
+        return random(values);
+      };
+    });
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.goto('./');
+    const body = page.locator('body');
+    const settings = page.getByRole('dialog', { name: 'Cài đặt' });
+    const openSettings = page.getByRole('button', { name: 'Cài đặt', exact: true });
+    const activate = (target: ReturnType<Page['locator']>) => mobile ? target.tap() : target.click();
+    const nav = page.getByRole('tablist', { name: 'Khu vực chơi' });
+    const tab = (name: string) => nav.getByRole('tab', { name, exact: true });
+    const switchTo = async (mode: 'player' | 'dev') => {
+      await activate(openSettings);
+      await expect(settings).toBeVisible();
+      if (mode === 'dev') await settings.screenshot({ path: info.outputPath(`${size}-settings.png`) });
+      const choice = settings.getByRole('radio', { name: mode === 'dev' ? /Phân tích/ : /Chơi/ });
+      await activate(choice);
+      await expect(choice).toBeChecked();
+      await expect(body).toHaveAttribute('data-ui-mode', mode);
+      if (mobile) await activate(settings.getByRole('button', { name: 'Đóng' }));
+      else await page.keyboard.press('Escape');
+      await expect(openSettings).toBeFocused();
+      await expect(settings).toBeHidden();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    };
+    await expect(body).toHaveAttribute('data-ui-mode', 'player');
+    await expect(page.locator('.bot-deployment')).toBeHidden();
+    await expect(tab('Chuẩn bị')).toHaveAttribute('aria-selected', 'true');
+    if (!mobile) {
+      await tab('Chuẩn bị').press('End');
+      await expect(tab('Chiến đấu')).toBeFocused();
+      await expect(tab('Chiến đấu')).toHaveAttribute('aria-selected', 'true');
+    } else await activate(tab('Chiến đấu'));
+    await expect(page.locator('#battle-preview')).toBeVisible();
+    await activate(page.locator('#go-prepare'));
+    await expect(page.locator('#title')).toBeFocused();
+    const armory = page.locator('#armory-choices');
+    await activate(armory.locator('[data-kind="gladiator"]'));
+    await activate(armory.locator('[data-kind="hammer"]'));
+    const selected = () => armory.locator('[aria-pressed="true"]').allTextContents();
+    const team = await selected();
+    await page.locator('#view-prepare').screenshot({ path: info.outputPath(`${size}-prepare.png`) });
+    await activate(page.locator('#go-workshop'));
+    await expect(tab('Xưởng')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#workshop-heading')).toBeFocused();
+    const picker = page.locator('#custom-support-card');
+    const sockets = page.locator('#card-sockets');
+    await page.locator('#custom-weapon').selectOption('mace');
+    await expect(picker.locator('option[value="fire_accessory_60"]')).toBeDisabled();
+    await picker.selectOption('dark_enchant_24');
+    await page.locator('#custom-armor').selectOption('light_armor');
+    await picker.selectOption('regeneration_57');
+    await page.locator('#custom-accessory').selectOption('vital_charm');
+    await picker.selectOption('fire_accessory_60');
+    await activate(page.locator('#apply-custom'));
+    const applied = page.locator('#summon .slot-card');
+    await expect(applied).toHaveText('#24 Yểm phép (Bóng tối) · #57 Tái tạo · #60 Kháng phép (Lửa)');
+    await picker.selectOption('electric_accessory_62');
+    const draft = await sockets.textContent();
+    const price = await page.locator('#visual-stats dd').allTextContents();
+    expect(price.slice(-2)).toEqual(['59', '3.4s']);
+    await expect(page.locator('#draft-status')).toContainText('Nháp chưa áp dụng');
+    await activate(tab('Chuẩn bị'));
+    await activate(tab('Xưởng'));
+    expect(await sockets.textContent()).toBe(draft);
+
+    const library = page.getByRole('dialog', { name: 'Thư viện thẻ' });
+    const inspectView = async (mode: 'player' | 'dev') => {
+      const dev = mode === 'dev';
+      await expect(page.locator('#custom-stats'))[dev ? 'toBeVisible' : 'toBeHidden']();
+      await expect(page.locator('#bot-slots'))[dev ? 'toBeVisible' : 'toBeHidden']();
+      await expect(page.locator('#support-card-price'))[dev ? 'toBeVisible' : 'toBeHidden']();
+      expect(await selected()).toEqual(team);
+      expect(await sockets.textContent()).toBe(draft);
+      expect(await page.locator('#visual-stats dd').allTextContents()).toEqual(price);
+      await expect(applied).toContainText('#60');
+      await expect(applied).not.toContainText('#62');
+      const preview = page.locator('#workshop-preview');
+      expect((await preview.boundingBox())?.height).toBe(mobile ? 230 : 290);
+      await expect.poll(async () => (await preview.locator('canvas').boundingBox())?.height ?? 0).toBeGreaterThan(100);
+      await page.locator('.visual-workshop').screenshot({ path: info.outputPath(`${size}-${mode}-workshop.png`) });
+      await activate(page.locator('#open-card-library'));
+      const tiles = library.locator('[data-card-stt]');
+      await expect(tiles).toHaveCount(18);
+      await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(18);
+      await expect(tiles.locator('img')).toHaveCount(18);
+      const category = library.getByRole('combobox', { name: 'Trang bị' });
+      await category.selectOption('accessory');
+      await expect(tiles).toHaveCount(5);
+      await tiles.last().scrollIntoViewIfNeeded();
+      await expect.poll(() => tiles.locator('img').evaluateAll(nodes =>
+        nodes.every(node => (node as HTMLImageElement).naturalWidth === 448))).toBe(true);
+      await library.locator('.card-library-scroll').evaluate(node => { node.scrollTop = 0; });
+      await library.screenshot({ path: info.outputPath(`${size}-${mode}-library.png`) });
+      await category.selectOption('');
+      await library.getByRole('searchbox').fill('#24');
+      await activate(tiles.first());
+      await expect(library.locator('#card-detail-draft')).toContainText('Đã gắn thẻ này trong nháp');
+      await expect(library.locator('#card-detail-gold')).toHaveText('+10 Vàng');
+      await expect(library.locator('#card-detail-cd')).toHaveText('+0.3s');
+      if (dev) {
+        await expect(library.locator('#card-detail-source')).toBeVisible();
+        await expect(library.locator('#card-detail-effect')).toContainText('TEMP_R3_ALIGN');
+        await expect(library.getByText(/BALANCE_HOLD/)).toBeVisible();
+      } else {
+        await expect(library.locator('#card-detail-source')).toBeHidden();
+        await expect(library.locator('#card-detail-effect')).toBeHidden();
+        await expect(library.getByText(/BALANCE_HOLD/)).toBeHidden();
+        await expect(library.locator('#card-detail-play-effect')).toHaveText(/Giảm 10% mọi hồi HP/);
+        expect(await library.innerText()).not.toMatch(/TEMP_R3|Hạng nguồn|BALANCE_HOLD/);
+      }
+      expect(await library.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+      await library.screenshot({ path: info.outputPath(`${size}-${mode}-detail.png`) });
+      await activate(library.getByRole('button', { name: 'Danh sách thẻ' }));
+      await expect(tiles.first()).toBeFocused();
+      await library.getByRole('searchbox').fill('');
+      await activate(library.getByRole('button', { name: 'Đóng', exact: true }));
+    };
+    await inspectView('player');
+    await switchTo('dev');
+    await inspectView('dev');
+    await switchTo('player');
+
+    await activate(tab('Chiến đấu'));
+    const canvas = page.locator('#battlefield canvas');
+    await expect(canvas).toBeVisible();
+    const mounted = await canvas.elementHandle();
+    await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+    await page.clock.runFor(300);
+    const status = page.locator('#battle-status');
+    const modeSelect = page.locator('#battle-mode');
+    const gameReadings = () => page.locator('#gold, #bot-gold, #player-hp, #enemy-hp, #hits, #allies, .slot-cooldown, #battle-status, #pve-progress').allTextContents();
+    const toggleInCombat = async () => {
+      const before = await gameReadings();
+      const cues = await canvas.getAttribute('data-card-effects');
+      const selectedMode = await modeSelect.inputValue();
+      await switchTo('dev');
+      await expect(status).toHaveAttribute('data-phase', 'running');
+      expect(await gameReadings()).toEqual(before);
+      expect(await canvas.getAttribute('data-card-effects')).toBe(cues);
+      expect(await canvas.evaluate((node, original) => node === original, mounted)).toBe(true);
+      expect(await modeSelect.inputValue()).toBe(selectedMode);
+      await switchTo('player');
+      expect(await gameReadings()).toEqual(before);
+    };
+    await activate(page.locator('#go-prepare'));
+    await activate(page.locator('#start'));
+    await expect(tab('Chiến đấu')).toHaveAttribute('aria-selected', 'true');
+    await activate(page.locator('#summon'));
+    await expect(page.locator('#summon')).toHaveAttribute('data-state', 'cooling');
+    await toggleInCombat();
+    await activate(openSettings);
+    const beforeModal = Number(await page.locator('#gold').textContent());
+    await page.clock.runFor(600);
+    expect(Number(await page.locator('#gold').textContent())).toBeGreaterThan(beforeModal);
+    await activate(settings.getByRole('button', { name: 'Đóng' }));
+    await activate(tab('Xưởng'));
+    await expect(page.locator('#workshop-controls')).toHaveJSProperty('disabled', true);
+    await page.clock.runFor(8_000);
+    await activate(tab('Chiến đấu'));
+    expect(await canvas.evaluate((node, original) => node === original, mounted)).toBe(true);
+    await expect.poll(async () => Number(await page.locator('#hits').textContent())).toBeGreaterThan(0);
+    await page.locator('#battle-panel').screenshot({ path: info.outputPath(`${size}-player-combat.png`) });
+    await switchTo('dev');
+    await expect(page.locator('#bot-slots .slot-card').first()).toHaveText(await applied.innerText());
+    await page.locator('.bot-deployment').screenshot({ path: info.outputPath(`${size}-solo-mirror.png`) });
+    await page.locator('#battle-panel').screenshot({ path: info.outputPath(`${size}-dev-combat.png`) });
+    await switchTo('player');
+    await activate(page.locator('#play-replay'));
+    await expect(page.locator('#gold')).toHaveText('100');
+    await expect(page.locator('#hits')).toHaveText('0');
+    await expect(applied).toContainText('#60');
+    await activate(page.locator('#play-prepare'));
+    for (const mode of ['raid', 'line', 'command']) {
+      await modeSelect.selectOption(mode);
+      await activate(page.locator('#start'));
+      await expect(status).toHaveAttribute('data-mode', mode);
+      await activate(page.locator('#summon'));
+      await toggleInCombat();
+      const roster = page.locator('#bot-roster-info');
+      const signature = () => page.locator('#bot-slots .slot').evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.buildKey));
+      const seed = await roster.textContent();
+      const lineup = await signature();
+      expect(seed).toMatch(/Seed \d+/);
+      await activate(page.locator('#play-replay'));
+      await expect(status).toHaveAttribute('data-mode', mode);
+      await expect(roster).toHaveText(seed!);
+      expect(await signature()).toEqual(lineup);
+      if (mode === 'raid') {
+        await switchTo('dev');
+        await expect(page.locator('#bot-slots .slot-card:visible')).toHaveCount(1);
+        await page.locator('.bot-deployment').screenshot({ path: info.outputPath(`${size}-pve-roster-a.png`) });
+        await switchTo('player');
+        await activate(page.locator('#play-prepare'));
+        await activate(page.locator('#start'));
+        await expect(roster).not.toHaveText(seed!);
+        expect(await signature()).not.toEqual(lineup);
+        await switchTo('dev');
+        await page.locator('.bot-deployment').screenshot({ path: info.outputPath(`${size}-pve-roster-b.png`) });
+        await switchTo('player');
+      }
+      await expect(applied).toContainText('#60');
+      await activate(page.locator('#play-prepare'));
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test('remembers Dev and safely falls back with stale or unavailable storage', async ({ page }) => {
+    const errors = observe(page);
+    const view = page.locator('body');
+    const settings = page.getByRole('dialog', { name: 'Cài đặt' });
+    const selectDev = async () => {
+      await page.getByRole('button', { name: 'Cài đặt', exact: true }).click();
+      await settings.getByRole('radio', { name: /Phân tích/ }).check();
+      await settings.getByRole('button', { name: 'Đóng' }).click();
+      await expect(view).toHaveAttribute('data-ui-mode', 'dev');
+    };
+    await page.goto('./');
+    await selectDev();
+    await page.reload();
+    await expect(view).toHaveAttribute('data-ui-mode', 'dev');
+    await page.evaluate(() => localStorage.setItem('laneforge.ui-mode', 'obsolete'));
+    await page.reload();
+    await expect(view).toHaveAttribute('data-ui-mode', 'player');
+    await page.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Storage disabled', 'SecurityError'); },
+    }));
+    await page.reload();
+    await expect(view).toHaveAttribute('data-ui-mode', 'player');
+    await selectDev();
+    await page.reload();
+    await expect(view).toHaveAttribute('data-ui-mode', 'player');
+    await page.getByRole('tab', { name: 'Chiến đấu', exact: true }).click();
+    await expect(page.locator('#battlefield canvas')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});
+
+test('R3 Player preparation shows roster cards and only shows stage progress for PvE', async ({ page }) => {
+  const errors = observe(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":1}'));
+  await page.goto('./');
+  const mode = page.locator('#battle-mode');
+  const progress = page.getByRole('list', { name: 'Tiến trình PvE' });
+  const count = page.locator('#play-roster-count');
+  await expect(page.getByRole('heading', { name: 'Đội hình ra trận', exact: true })).toBeVisible();
+  await expect(page.getByText('Mang năm loại từ kho sáu quân', { exact: true })).toBeHidden();
+  await expect(mode.locator('option:checked')).toHaveText('Solo Mirror');
+  await expect(mode).toHaveAccessibleDescription('Cùng đội hình. Thắng bại nằm ở cách ra quân.');
+  await expect(progress).toBeHidden();
+  const panel = page.locator('.match-controls');
+  expect((await panel.boundingBox())?.width).toBe((await page.locator('.intro').boundingBox())?.width);
+  await expect(count).toHaveText('Đã chọn 5/5');
+  const cards = page.getByRole('group', { name: 'Chọn năm loại quân khác nhau' }).getByRole('button');
+  await expect(cards).toHaveCount(6);
+  const sword = cards.filter({ hasText: 'Trường Kiếm' });
+  await expect(sword.locator('.roster-card small')).toHaveText('25 Vàng');
+  await expect(sword).toHaveAttribute('aria-pressed', 'true');
+  await sword.press('Space');
+  await expect(count).toHaveText('Đã chọn 4/5');
+  await expect(page.locator('#start')).toBeDisabled();
+  await cards.filter({ hasText: 'Búa Chiến' }).click();
+  await expect(count).toHaveText('Đã chọn 5/5');
+  await expect(page.locator('#start')).toBeEnabled();
+  await mode.selectOption('line');
+  const raid = progress.getByRole('button', { name: /Đột Kích/ });
+  const line = progress.getByRole('button', { name: /Phòng Tuyến/ });
+  const command = progress.getByRole('button', { name: /Chỉ Huy/ });
+  await expect(raid).toContainText('Đã vượt');
+  await expect(line).toContainText('Sẵn sàng');
+  await expect(line).toHaveAttribute('aria-pressed', 'true');
+  await expect(command).toBeDisabled();
+  await expect(command).toContainText('Thắng ải 2 để mở');
+  await raid.press('Enter');
+  await expect(mode).toHaveValue('raid');
+  await expect(raid).toHaveAttribute('aria-pressed', 'true');
+  await mode.selectOption('solo');
+  await expect(progress).toBeHidden();
+  await expect(cards.filter({ hasText: 'Búa Chiến' })).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test('R4C validates saved progress and rejects locked choices even when options are edited', async ({ page }) => {
   const errors = observe(page);
   await page.goto('./');
@@ -1367,7 +4073,7 @@ test('R4C validates saved progress and rejects locked choices even when options 
     select.value = next;
     select.dispatchEvent(new Event('change', { bubbles: true }));
   }, value);
-  await expect(mode).toHaveAccessibleDescription(/Ải 2 · Khóa — thắng Ải 1 để mở/);
+  await expect(progress).toBeHidden();
   await expect(mode.locator('[value="line"]')).toBeDisabled();
   await expect(mode.locator('[value="command"]')).toBeDisabled();
   await forgeChoice('line');
@@ -1376,16 +4082,20 @@ test('R4C validates saved progress and rejects locked choices even when options 
   for (const raw of ['{', '{"version":2,"completed":3}', '{"version":1,"completed":"3"}', ...[-1, 1.5, 4].map(completed => JSON.stringify({ version: 1, completed }))]) {
     await page.evaluate(value => localStorage.setItem('laneforge.pve-progress', value), raw);
     await page.reload();
-    await expect(progress.getByRole('listitem').first()).toHaveText('Ải 1 · Sẵn sàng');
+    await expect(progress).toBeHidden();
     await expect(mode.locator('[value="line"]')).toBeDisabled();
+    await mode.selectOption('raid');
+    await expect(progress.getByRole('button', { name: /Đột Kích/ })).toContainText('Sẵn sàng');
+    await expect(progress.getByRole('button', { name: /Phòng Tuyến/ })).toBeDisabled();
   }
   await page.evaluate(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":1}'));
   await page.reload();
   await expect(mode).toHaveValue('solo');
-  await expect(progress.getByRole('listitem').first()).toHaveText('Ải 1 · Đã hoàn thành');
+  await expect(progress).toBeHidden();
   await mode.focus();
   await mode.press('End');
   await expect(mode).toHaveValue('line');
+  await expect(progress.getByRole('button', { name: /Đột Kích/ })).toContainText('Đã vượt');
   await expect(mode.locator('[value="command"]')).toBeDisabled();
   await page.locator('#start').press('Enter');
   await forgeChoice('raid');
@@ -1410,8 +4120,8 @@ test('R4C mobile fresh progress works when storage access is blocked', async ({ 
     await page.locator('.intro').screenshot({ path: info.outputPath('mobile-progress.png') });
     await page.locator('#start').tap();
     await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'running');
-    await page.locator('#setup').tap();
-    await page.locator('#workshop summary').tap();
+    await page.locator('#play-prepare').tap();
+    await page.locator('#go-workshop').tap();
     await expect(page.locator('#custom-weapon')).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
@@ -1423,7 +4133,7 @@ test.describe('R4C preset sprites', () => {
   for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'} all six aliases, decorative shield and rig cleanup`, async ({ page }, info) => {
     const errors = observe(page);
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
-    await page.goto('./');
+    await gotoAnalysis(page);
     const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).press('Enter');
     const canvas = page.locator('#battlefield canvas');
     await expect(canvas).toHaveAttribute('data-rig-count', '0');
@@ -1482,7 +4192,7 @@ test.describe('R4C preset sprites', () => {
 
 test('R2BAL1 workshop distinguishes compiled movement from movement after shield break', async ({ page }) => {
   const errors = observe(page);
-  await page.goto('./');
+  await gotoAnalysis(page);
   await page.locator('#workshop summary').click();
   await page.locator('#custom-weapon').selectOption('axe');
   await page.locator('#custom-offhand').selectOption('shield');
@@ -1503,7 +4213,7 @@ test.describe('R2W1 visual integration', () => {
   for (const mobile of [false, true]) test(`${mobile ? 'mobile 390x844' : 'desktop'}: draft, real frames, grips, flip, keyboard and touch panel`, async ({ page }) => {
     const errors = observe(page);
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
-    await page.goto('./');
+    await gotoAnalysis(page);
     await page.locator('#workshop summary').focus(); await page.keyboard.press('Enter');
     const canvas = page.locator('#workshop-preview canvas');
     await expect(canvas).toHaveAttribute('data-visual-id', 'axe');
@@ -1568,7 +4278,7 @@ test.describe('R2W1 visual integration', () => {
   test('every unmapped active weapon has explicit fallback; only the 27 R2W3 approved PNGs load', async ({ page }) => {
     const errors = observe(page), pngs = new Set<string>();
     page.on('response', response => { if (/\.png(?:\?|$)/.test(response.url())) pngs.add(new URL(response.url()).pathname); });
-    await page.goto('./'); await page.locator('#workshop summary').click();
+    await gotoAnalysis(page); await page.locator('#workshop summary').click();
     const mapped = new Set(ACTIVE_WEAPONS.filter(w=>w.id!=='bardiche').map(w=>w.id));
     expect(mapped.size).toBe(22);
     for (const w of ACTIVE_WEAPONS) {
@@ -1594,7 +4304,7 @@ test.describe('R2W1 visual integration', () => {
   ] as const) test(`real clock ${weapon}/${shield ? 'shield' : 'empty'}: both teams, attack, camera and rig cleanup`, async ({ page }) => {
     const errors = observe(page);
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
-    await page.goto('./'); await page.locator('#workshop summary').click();
+    await gotoAnalysis(page); await page.locator('#workshop summary').click();
     for (let slot = 0; slot < 5; slot++) {
       await page.locator('#custom-slot').selectOption(String(slot));
       await page.locator('#custom-weapon').selectOption(weapon); await page.locator('#custom-offhand').selectOption(shield ? 'shield' : 'empty');
@@ -1603,8 +4313,19 @@ test.describe('R2W1 visual integration', () => {
     await page.locator('#workshop summary').click();
     const canvas = page.locator('#battlefield canvas');
     const textureCount = await canvas.getAttribute('data-texture-count');
+    await canvas.evaluate(node => {
+      const frames = new Set<number>();
+      // Record frames when the scene paints them, even when host polling skips a short pose.
+      const observer = new MutationObserver(() => {
+        const rigs: RigReading[] = JSON.parse(node.dataset.rigs ?? '[]');
+        const count = frames.size;
+        for (const rig of rigs) frames.add(rig.weaponFrame);
+        if (frames.size !== count) node.dataset.observedWeaponFrames = JSON.stringify([...frames]);
+      });
+      observer.observe(node, { attributes: true, attributeFilter: ['data-rigs'] });
+    });
     await page.locator('#start').click(); await page.locator('#summon').click();
-    const seen = new Set<string>(), frames = new Set<number>(); let maxUnits = 0, captured = false, shieldSeen = false;
+    const seen = new Set<string>(); let maxUnits = 0, captured = false, shieldSeen = false;
     const started = Date.now();
     while (Date.now() - started < 14000) {
       const result = await canvas.evaluate(c => ({ rigs: JSON.parse(c.dataset.rigs!) as RigReading[], count: Number(c.dataset.unitCount), objects: Number(c.dataset.displayObjects), textures: Number(c.dataset.textureCount) }));
@@ -1615,7 +4336,7 @@ test.describe('R2W1 visual integration', () => {
       // Phaser Text owns one canvas texture per unit label; sprite sheets stay shared.
       expect(result.textures).toBe(Number(textureCount) + result.count);
       for (const rig of result.rigs) {
-        expect(rig.weaponId).toBe(weapon); seen.add(rig.facing); frames.add(rig.weaponFrame);
+        expect(rig.weaponId).toBe(weapon); seen.add(rig.facing);
         expect(rig.anchorError).toBeLessThan(1e-9); expect(rig.supportError).toBeLessThan(1e-9);
         expect(rig.hands).toBe(compileBuild(build(weapon, shield)).gripMode === 'one_hand' ? 1 : 2);
         expect(rig.anatomicalSupportError).toBeLessThan(.5);
@@ -1627,7 +4348,8 @@ test.describe('R2W1 visual integration', () => {
       await page.locator('#player-slots .slot').evaluateAll(nodes => { const ready = nodes.find(n => !(n as HTMLButtonElement).disabled); if (ready) (ready as HTMLButtonElement).click(); });
       await page.waitForTimeout(40);
     }
-    expect([...seen].sort()).toEqual(['left', 'right']); expect([...frames].sort()).toEqual([0, 1, 2]);
+    const frames: number[] = JSON.parse(await canvas.getAttribute('data-observed-weapon-frames') ?? '[]');
+    expect([...seen].sort()).toEqual(['left', 'right']); expect(frames.sort()).toEqual([0, 1, 2]);
     expect(captured).toBe(true); expect(maxUnits).toBeGreaterThanOrEqual(3);
     if (shield) expect(shieldSeen).toBe(true);
     await expect(canvas).toHaveAttribute('data-camera-zoom', mobile ? '1.5' : '1.15');
@@ -1635,6 +4357,8 @@ test.describe('R2W1 visual integration', () => {
       await page.locator(`[data-view="${view}"]`).tap(); await expect(canvas).toHaveAttribute('data-camera-view', view);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // The scene still paints while paused, so Bot purchases cannot race exact teardown/rebuild counts.
+    await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
     for (let cycle = 0; cycle < 3; cycle++) {
       await page.locator('#start').click();
       await expect(canvas).toHaveAttribute('data-rig-count', '0');
@@ -1734,7 +4458,7 @@ test.describe('R2W2 appearance browser', () => {
   test.use({hasTouch:true});
   for (const mobile of [false,true]) test(`${mobile?'mobile':'desktop'} real clock: all five actors on both paying teams, camera and replay cleanup`, async ({page}) => {
     const errors=observe(page);await page.setViewportSize(mobile?{width:390,height:844}:{width:1440,height:1000});
-    await page.goto('./');await page.locator('#workshop summary').click();
+    await gotoAnalysis(page);await page.locator('#workshop summary').click();
     for(const [i,a]of APPEARANCES.entries()){
       await page.locator('#custom-slot').selectOption(String(i));await page.locator('#custom-appearance').selectOption(a.id);
       await page.locator('#custom-weapon').selectOption('short_sword');await page.locator('#apply-custom').click();
@@ -1766,7 +4490,7 @@ test.describe('R2W2 appearance browser', () => {
   });
   for (const mobile of [false,true]) test(`${mobile?'mobile 390x844 touch':'desktop keyboard'}: five independent drafts and duplicate actor apply/restore/replay`, async ({page}) => {
     const errors=observe(page);await page.setViewportSize(mobile?{width:390,height:844}:{width:1440,height:1000});
-    await page.goto('./');await page.locator('#workshop summary').click();
+    await gotoAnalysis(page);await page.locator('#workshop summary').click();
     await expect(page.locator('.appearance-choice')).toHaveCount(5);await expect(page.locator('#custom-appearance option')).toHaveCount(5);
     const activate=async(selector:string)=>{if(mobile)await page.locator(selector).tap();else{await page.locator(selector).focus();await page.keyboard.press('Space');}};
     for (const [i,a] of APPEARANCES.entries()) {
@@ -1800,19 +4524,27 @@ test.describe('R2W2 appearance browser', () => {
     await page.reload();expect(await applied()).toEqual(['','','','','']);expect(errors).toEqual([]);
   });
 
-  for (const a of APPEARANCES) test(`${a.id}: four real weapons, two grips, shields, idle and full real-clock attack in both directions`, async ({page}) => {
-    const errors=observe(page);await page.goto('./');await page.locator('#workshop summary').click();
+  for (const a of APPEARANCES) test(`${a.id}: real sprites, two grips, shields, idle and full attacks in both directions`, async ({page}) => {
+    const errors=observe(page);
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await gotoAnalysis(page);await page.locator('#workshop summary').click();
     await page.locator('#custom-appearance').selectOption(a.id);
     const canvas=page.locator('#workshop-preview canvas');
+    await expect(canvas).toHaveAttribute('data-visual', /.+/);
+    await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+    await page.clock.runFor(50);
     for(const [weapon,offhand,hands] of [['short_sword','empty',1],['axe','shield',1],['axe','empty',2],['spear','empty',2],['war_hammer','shield',1]] as const){
       await page.locator('#custom-weapon').selectOption(weapon);await page.locator('#custom-offhand').selectOption(offhand);
       for(const face of ['right','left']){
         if(face==='left')await page.locator('#flip-preview').click();
-        const samples=await canvas.evaluate(async(c)=>{
+        const probe = await canvas.evaluateHandle(c => ({ readings: (async () => {
           const idle:RigReading[]=[],attack:RigReading[]=[];
           const sample=async(out:RigReading[],ms:number)=>{const start=performance.now();await new Promise<void>(resolve=>{const next=()=>{out.push(JSON.parse(c.dataset.visual!));performance.now()-start<ms?requestAnimationFrame(next):resolve();};requestAnimationFrame(next);});};
           await sample(idle,820);document.querySelector<HTMLButtonElement>('#try-attack')!.click();await sample(attack,760);return{idle,attack};
-        });
+        })() }));
+        await page.clock.runFor(1664);
+        const samples = await probe.evaluate(value => value.readings);
+        await probe.dispose();
         expect([...new Set(samples.idle.map(r=>r.actorFrame))].sort()).toEqual([0,1,2]);
         expect([...new Set(samples.attack.map(r=>r.weaponFrame))].sort()).toEqual([0,1,2]);
         for(const r of [...samples.idle,...samples.attack]){
@@ -1823,21 +4555,27 @@ test.describe('R2W2 appearance browser', () => {
       }
     }
     await page.locator('#custom-weapon').selectOption('bardiche');await page.locator('#apply-custom').click();
+    await page.clock.runFor(50);
     await expect(canvas).toHaveAttribute('data-fallback','true');
     await expect(page.locator('#player-slots .slot').first()).toHaveAttribute('data-appearance-id',a.id);
     expect(errors).toEqual([]);
   });
 });
 
-for (const actor of APPEARANCES) test(`R2W3 ${actor.id}: 22 mapped weapons, 36 legal grips, both facings and real-clock attacks`, async ({page}) => {
+for (const actor of APPEARANCES) test(`R2W3 ${actor.id}: 22 mapped weapons, 36 legal grips, both facings and full preview attacks`, async ({page}) => {
   test.setTimeout(120000);
   const errors = observe(page);
-  await page.goto('./'); await page.locator('#workshop summary').click();
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await gotoAnalysis(page); await page.locator('#workshop summary').click();
   await page.locator('#custom-appearance').selectOption(actor.id);
+  await expect(page.locator('#workshop-preview canvas')).toHaveAttribute('data-visual', /.+/);
+  await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+  await page.clock.runFor(50);
   const variants = ACTIVE_WEAPONS.filter(w=>w.id!=='bardiche').flatMap(w =>
     (w.gripClass==='one_hand' ? [false,true] : [false]).map(shield => ({weapon:w.id,shield,grip:compileBuild(build(w.id,shield)).gripMode})));
   expect(variants).toHaveLength(36);
-  const rows = await page.evaluate(async variants => {
+  // Drive each preview through browser RAF on a fixed clock to avoid dropping poses under host load.
+  const probe = await page.evaluateHandle(variants => ({ readings: (async () => {
     const c = document.querySelector<HTMLCanvasElement>('#workshop-preview canvas')!;
     const select = (id:string,value:string) => {const input=document.querySelector<HTMLSelectElement>(id)!;input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));};
     const settle = () => new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));
@@ -1851,7 +4589,10 @@ for (const actor of APPEARANCES) test(`R2W3 ${actor.id}: 22 mapped weapons, 36 l
         rows.push({variant,face,idle,attack});document.querySelector<HTMLButtonElement>('#flip-preview')!.click();
       }
     }return rows;
-  }, variants);
+  })() }), variants);
+  await page.clock.runFor(61_000);
+  const rows = await probe.evaluate(value => value.readings);
+  await probe.dispose();
   expect(rows).toHaveLength(72);
   for(const {variant,face,idle,attack} of rows){
     expect([...new Set(attack.map(r=>r.weaponFrame))].sort(),`${variant.weapon}/${face}`).toEqual([0,1,2]);
@@ -1888,7 +4629,7 @@ test('R2A.1: real browser combat and paid input remain deterministic across host
   test.setTimeout(120000);
   const errors = observe(page);
   await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
-  await page.goto('./'); await expect(page.locator('#battlefield canvas')).toBeVisible();
+  await gotoAnalysis(page); await expect(page.locator('#battlefield canvas')).toBeVisible();
   await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z')); await page.clock.runFor(1000);
   await page.locator('#armory-choices [data-kind="gladiator"]').click();
   await page.locator('#armory-choices [data-kind="hammer"]').click();
@@ -1936,7 +4677,7 @@ test.describe('R2W4 presentation', () => {
   for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'}: paid crowd HUD, preset sprite, panel focus and shield depletion`, async ({ page }) => {
     const errors = observe(page);
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
-    await page.goto('./'); await page.locator('#workshop summary').click();
+    await gotoAnalysis(page); await page.locator('#workshop summary').click();
     for (let slot = 0; slot < 5; slot++) {
       await page.locator('#custom-slot').selectOption(String(slot));
       await page.locator('#custom-weapon').selectOption('short_sword');
@@ -2014,7 +4755,7 @@ test.describe('R2W4 presentation', () => {
 
 test('R2W5 desktop: equipment changes canvas pixels, follows five actors through attacks and clears for None', async ({ page }) => {
   const errors = observe(page);
-  await page.goto('./');
+  await gotoAnalysis(page);
   await page.locator('#workshop summary').click();
   await page.locator('#still-preview').check();
   const canvas = page.locator('#workshop-preview canvas');
@@ -2081,7 +4822,7 @@ test.describe('R2W5 mobile 390x844', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
   test('five applied gear profiles, paid Player/Bot, draft isolation and rig cleanup', async ({ page }) => {
     const errors = observe(page);
-    await page.goto('./');
+    await gotoAnalysis(page);
     await page.locator('#workshop summary').tap();
     const preview = page.locator('#workshop-preview canvas');
     const fight = page.locator('#battlefield canvas');
@@ -2136,7 +4877,7 @@ test.describe('R2A production workshop', () => {
   for (const mobile of [false, true]) test(`R2D ${mobile ? 'mobile touch 390x844' : 'desktop keyboard'}: equipment per slot, duplicates, restore, paid summon and replay`, async ({ page }) => {
     const errors = observe(page);
     await page.setViewportSize(mobile ? {width:390,height:844} : {width:1440,height:1000});
-    await page.goto('./');
+    await gotoAnalysis(page);
     await page.locator('#workshop summary').focus(); await page.keyboard.press('Enter');
     const activate = async (selector: string) => {
       if (mobile) await page.locator(selector).tap();
@@ -2204,7 +4945,7 @@ test.describe('R2A production workshop', () => {
     test.setTimeout(90000);
     const errors = observe(page);
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
-    await page.goto('./'); await expect(page.locator('#battlefield canvas')).toBeVisible();
+    await gotoAnalysis(page); await expect(page.locator('#battlefield canvas')).toBeVisible();
     await expect(page.locator('#workshop')).not.toHaveAttribute('open');
     await page.locator('#workshop summary').focus(); await page.keyboard.press('Enter');
     const summaries = page.locator('#slot-summaries .build-summary');
@@ -2294,7 +5035,7 @@ test.describe('R2A production workshop', () => {
 
   test('R2C real clock: five custom builds fight the paying Bot to a terminal outcome without state injection', async ({ page }) => {
     test.setTimeout(150000);
-    const errors = observe(page); await page.goto('./'); await page.locator('#workshop summary').click();
+    const errors = observe(page); await gotoAnalysis(page); await page.locator('#workshop summary').click();
     for (let slot = 0; slot < 5; slot++) {
       const p = compileBuild(fiveBuilds[slot]);
       await page.locator('#custom-slot').selectOption(String(slot));
@@ -2324,7 +5065,7 @@ test.describe('R2A production workshop', () => {
   });
 
   test('R2B mobile grouped select, special previews, draft/apply/replay/setup and keyboard/touch', async ({ page }) => {
-    const errors=observe(page);await page.setViewportSize({width:390,height:844});await page.goto('./');
+    const errors=observe(page);await page.setViewportSize({width:390,height:844});await gotoAnalysis(page);
     await page.locator('#workshop summary').focus();await page.keyboard.press('Enter');
     await expect(page.locator('#custom-weapon optgroup')).toHaveCount(5);
     await expect(page.locator('#custom-weapon option')).toHaveCount(23);
@@ -2355,7 +5096,7 @@ test.describe('R2A production workshop', () => {
   });
   test('desktop: a greatsword custom formation beats the live Bot and preserves its build on replay', async ({ page }) => {
     test.setTimeout(100000);
-    const errors = observe(page); await page.goto('./');
+    const errors = observe(page); await gotoAnalysis(page);
     await page.locator('#workshop summary').click();
     await page.locator('#custom-slot').selectOption('1'); await page.locator('#custom-weapon').selectOption('greatsword');
     await page.locator('#apply-custom').click(); await page.locator('#start').click();
@@ -2377,7 +5118,7 @@ test.describe('R2A production workshop', () => {
     expect(errors).toEqual([]);
   });
   for (const [i, weapon] of ACTIVE_WEAPONS.entries()) test(`UI ${weapon.id}: one replacement, real summon/CD/gold, symmetric Bot slot and completed match`, async ({ page }) => {
-    const errors = observe(page); await page.goto('./');
+    const errors = observe(page); await gotoAnalysis(page);
     await expect(page.locator('#workshop')).not.toHaveAttribute('open');
     await page.locator('#workshop summary').click();
     await expect(page.locator('#custom-weapon option')).toHaveCount(23);
@@ -2424,7 +5165,7 @@ test.describe('R2A production workshop', () => {
   });
 
   test('R2C mobile 390x844: keyboard/touch grip preview, shield lock, independent slots, restart and restore one preset', async ({ page }) => {
-    const errors = observe(page); await page.setViewportSize({width:390,height:844}); await page.goto('./');
+    const errors = observe(page); await page.setViewportSize({width:390,height:844}); await gotoAnalysis(page);
     await page.locator('#workshop summary').focus(); await page.keyboard.press('Enter');
     await page.locator('#custom-weapon').selectOption('axe');
     await expect(page.locator('#custom-stats')).toContainText('Damage mỗi hit 34');

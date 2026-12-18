@@ -1,5 +1,6 @@
-import { compileBuild, TEMP_R2A_CORE, TEMP_R2A_SHIELD, validateBuild } from './UnitBuild';
-import type { CompiledUnitProfile, UnitBuild } from './UnitBuild';
+import { compileBuild, ELEMENT_RULES, findSupportCard, HP_REGEN_INTERVAL, profileCards, RESISTANCE_CAP,
+  TEMP_R2A_CORE, TEMP_R2A_SHIELD, TEMP_R3F, TEMP_R3_ALIGN, validateBuild } from './UnitBuild';
+import type { CardSockets, CompiledUnitProfile, Element, UnitBuild } from './UnitBuild';
 import type { AppearanceId } from './Appearance';
 import { compileCombatBehavior, SINGLE_TARGET } from './WeaponCatalog';
 import type { CombatBehavior } from './WeaponCatalog';
@@ -51,11 +52,12 @@ type Challenge = Exclude<BattleMode, 'solo'>;
 type BotSlot = Readonly<{ kind: UnitKind; custom?: CompiledUnitProfile }>;
 type BotLoadout = readonly [BotSlot, BotSlot, BotSlot, BotSlot, BotSlot];
 const preset = (kind: UnitKind): BotSlot => Object.freeze({ kind });
-function recruit(mainHand: string, appearanceId: AppearanceId, armor: string, accessory: string, shield = false): BotSlot {
+function recruit(mainHand: string, appearanceId: AppearanceId, armor: string, accessory: string, shield = false, cardSockets?: CardSockets): BotSlot {
   const custom = compileBuild({
     coreId: TEMP_R2A_CORE.id, appearanceId,
     equipment: { mainHand, armor, accessory,
       offHand: shield ? { kind: 'shield', shieldId: TEMP_R2A_SHIELD.id } : { kind: 'empty' } },
+    ...(cardSockets ? { cardSockets } : {}),
   });
   return Object.freeze({ kind: 'sword', custom });
 }
@@ -83,6 +85,33 @@ const BOT_LOADOUTS: Readonly<Record<Challenge, BotLoadout>> = Object.freeze({
   ] as const),
 });
 
+// Each bit selects a curated replacement for one tactical slot. The other three roles
+// keep their R4 anchors, including the fast opener, shield line, or Commander support/AOE.
+const BOT_VARIANTS = {
+  raid: [
+    [1, recruit('club', 'actor_2_7', 'light_armor', 'swift_charm', false, { weapon: ['fire_enchant_20'] })],
+    [3, recruit('arming_sword', 'actor_3_6', 'light_armor', 'swift_charm', false, { weapon: ['electric_enchant_22'] })],
+  ],
+  line: [
+    [1, recruit('spear', 'actor_2_7', 'chain_armor', 'vital_charm', false, { armor: ['regeneration_57'] })],
+    [3, recruit('falchion', 'actor_2_1', 'light_armor', 'swift_charm', true, { accessory: ['ice_accessory_61'] })],
+  ],
+  command: [
+    [2, recruit('mace', 'actor_2_4', 'heavy_armor', 'vital_charm', true, { weapon: ['dark_enchant_24'], armor: ['fire_armor_48'] })],
+    [4, recruit('war_hammer', 'actor_3_6', 'light_armor', 'whetstone', false, { accessory: ['electric_accessory_62'] })],
+  ],
+} as const;
+
+type ChallengeRoster = Readonly<{ mode: Challenge; seed: number; variant: number; slots: BotLoadout }>;
+
+function sameBuild(left: CompiledUnitProfile | undefined, right: CompiledUnitProfile | undefined): boolean {
+  if (!left || !right) return left === right;
+  const signature = (p: CompiledUnitProfile) => [p.build.coreId, p.appearanceId, p.weaponId,
+    p.build.equipment.offHand.kind, p.build.equipment.armor ?? null, p.build.equipment.accessory ?? null,
+    profileCards(p).map(card => card.id).sort()];
+  return JSON.stringify(signature(left)) === JSON.stringify(signature(right));
+}
+
 // Score weights only. All three modes use the same purchases and combat as Solo.
 const CHALLENGE_TACTICS = {
   raid: { value: 1.45, tempo: 1.35, hold: .25, reach: .25, burst: 0, support: 1, splash: 1.3, breaker: .6,
@@ -95,6 +124,24 @@ const CHALLENGE_TACTICS = {
 
 export type Phase = 'ready' | 'running' | 'won' | 'lost';
 export type Side = 'friendly' | 'enemy';
+type BodyHeal = 'lifesteal' | 'regeneration' | 'light-heal' | 'immediate-heal';
+export const TEMP_THERMAL_SHOCK_V1 = Object.freeze({ damage: 2, element: 'fire' } as const);
+type Control = 'root' | 'stun' | 'freeze';
+const CONTROL_FIELDS = { root: 'rootedUntil', stun: 'paralyzedUntil', freeze: 'frozenUntil' } as const;
+export type CardEffect = Readonly<{ kind: BodyHeal; unitId: number; side: Side; amount: number }
+  | { kind: 'shockwave'; unitId: number; side: Side; targetId: number; x: number; secondaryCount: number }
+  | (ElementalImpact & ({ kind: 'elemental-hit' | 'burn'; amount: number }
+    | { kind: 'freeze' | 'paralysis' | 'curse'; duration: number }
+    | { kind: 'thermal-shock'; amount: number; barrierDamage: number }
+    | { kind: 'resistance'; amount: number; prevented: boolean }))>;
+type ElementalImpact = { element: Element; unitId: number; side: Side; x: number };
+const NO_CARD_EFFECTS: readonly CardEffect[] = Object.freeze([]);
+const CARD_EFFECTS_PER_STEP = 32;
+function addCardEffect(effects: CardEffect[], effect: CardEffect): void {
+  if (effects.length < CARD_EFFECTS_PER_STEP) effects.push(Object.freeze(effect));
+}
+
+type BurnStack = { next: number; until: number; interval: number; damage: number };
 export interface Unit {
   id: number;
   side: Side;
@@ -114,6 +161,13 @@ export interface Unit {
   // Only custom summons need an explicit identity; presets remain unique by kind.
   sourceSlot?: number;
   shieldHp?: number;
+  nextRegenerationAt?: number;
+  elementSeed?: number;
+  burn?: BurnStack[];
+  rootedUntil?: number;
+  frozenUntil?: number;
+  paralyzedUntil?: number;
+  cursedUntil?: number;
 }
 
 // Adapt legacy presets once, leaving their profiles and serialized battle traces unchanged.
@@ -123,37 +177,266 @@ const presetSplash = compileCombatBehavior({ kind: 'splash', ...TEMP_R1D.splash 
 const behaviorOf = (unit: Pick<Unit, 'kind' | 'profile'>): CombatBehavior => unit.profile?.behavior
   ?? (unit.kind === 'spear' ? presetSupport : unit.kind === 'hammer' ? presetSplash : SINGLE_TARGET);
 const isSupport = (unit: Unit) => behaviorOf(unit).kind === 'support_retreat';
-function applyDamage(target: Unit, damage: number): void {
+function damageOutcome(target: Unit, damage: number) {
   const barrier = target.shieldHp ?? 0;
+  let barrierCost = 0;
   if (target.profile && barrier > 0) {
     const damagePercent = 100 - TEMP_R2BAL1.shieldReductionPercent;
     // Only raw damage that fits after rounding up the barrier cost receives mitigation.
     const covered = Math.min(damage, Math.floor(barrier * 100 / damagePercent));
-    const barrierCost = Math.ceil(covered * damagePercent / 100);
-    target.shieldHp = barrier - barrierCost;
+    barrierCost = Math.ceil(covered * damagePercent / 100);
     damage -= covered;
-    if (target.shieldHp === 0) target.speed = target.profile.speed + TEMP_R2BAL1.brokenShieldSpeedBonus;
   }
-  target.hp = Math.max(0, target.hp - damage);
+  return { hp: Math.max(0, target.hp - damage), shieldHp: barrier - barrierCost };
+}
+
+function applyDamage(target: Unit, damage: number): void {
+  const outcome = damageOutcome(target, damage);
+  if (target.profile && (target.shieldHp ?? 0) > 0) {
+    target.shieldHp = outcome.shieldHp;
+    if (outcome.shieldHp === 0) target.speed = target.profile.speed + TEMP_R2BAL1.brokenShieldSpeedBonus;
+  }
+  target.hp = outcome.hp;
+}
+
+const activeUntil = (until: number | undefined, now: number) => until !== undefined && now + EPSILON < until;
+// Both periodic and instantaneous healing settle through this path, after damage and status application.
+export function restoreBodyHp(unit: Unit, healing: number, kind: BodyHeal, now: number, effects: CardEffect[]): void {
+  if (unit.hp <= 0 || !Number.isFinite(healing) || healing <= 0) return;
+  const adjusted = activeUntil(unit.cursedUntil, now)
+    ? centiHp(healing * (100 - TEMP_R3_ALIGN.curseHealReduction) / 100) : healing;
+  const restored = Math.max(0, Math.min(adjusted, unit.maxHp - unit.hp));
+  unit.hp += restored;
+  const amount = kind === 'light-heal' || adjusted !== healing ? centiHp(restored) : restored;
+  if (amount > 0) addCardEffect(effects, { kind, unitId: unit.id, side: unit.side, amount });
+}
+
+type ElementalDamage = { element: Element; amount: number };
+const centiHp = (value: number) => Math.round(value * 100) / 100;
+
+// TEMP_R3_ALIGN chooses a sum; the 80% effective ceiling is approved.
+export const cappedResistance = (sources: readonly number[]): number =>
+  Math.min(RESISTANCE_CAP, sources.reduce((sum, value) => sum + value, 0));
+
+function resistanceFor(target: Unit, element: Element) {
+  const matching = profileCards(target.profile).filter(card => 'damageReduction' in card).filter(card => card.element === element);
+  return { damageReduction: cappedResistance(matching.map(card => card.damageReduction)),
+    chanceReduction: cappedResistance(matching.map(card => card.chanceReduction)) };
+}
+
+const reducedElementalDamage = (amount: number, reduction: number): number => centiHp(amount * (100 - reduction) / 100);
+
+function mitigateElement(target: Unit, hit: ElementalDamage) {
+  const { damageReduction, chanceReduction } = resistanceFor(target, hit.element);
+  return { amount: reducedElementalDamage(hit.amount, damageReduction), chanceReduction };
+}
+
+function impact(unit: Unit, element: Element): ElementalImpact {
+  return { element, unitId: unit.id, side: unit.side, x: unit.x };
+}
+
+// TEMP_R3F: one replayable stream per enchanted summon, sampled only on a landed unit hit.
+function nextElementRoll(unit: Unit): number {
+  let state = unit.elementSeed!;
+  state ^= state << 13;
+  state ^= state >>> 17;
+  state ^= state << 5;
+  unit.elementSeed = state >>> 0;
+  return unit.elementSeed % 10000;
+}
+
+function tickBurn(unit: Unit, now: number, effects: CardEffect[]): void {
+  const stacks = unit.burn;
+  if (unit.hp <= 0 || !stacks) return;
+  let write = 0, damage = 0;
+  let reduction: number | undefined;
+  for (const stack of stacks) {
+    if (stack.next <= now + EPSILON && stack.next <= stack.until + EPSILON) {
+      reduction ??= resistanceFor(unit, 'fire').damageReduction;
+      damage += reducedElementalDamage(stack.damage, reduction);
+      stack.next += stack.interval;
+    }
+    if (now + EPSILON < stack.until) stacks[write++] = stack;
+  }
+  stacks.length = write;
+  if (!write) delete unit.burn;
+  if (damage > 0) {
+    const actual = centiHp(Math.min(unit.hp, damage));
+    unit.hp = centiHp(unit.hp - actual);
+    if (actual > 0) addCardEffect(effects, { ...impact(unit, 'fire'), kind: 'burn', amount: actual });
+  }
+}
+
+export function applyControl(unit: Unit, control: Control, now: number, duration: number): boolean {
+  const field = CONTROL_FIELDS[control];
+  if (unit.hp <= 0 || activeUntil(unit[field], now)) return false;
+  unit[field] = now + duration;
+  return true;
+}
+
+function applyElementalStatus(target: Unit, element: Exclude<Element, 'light'>, now: number, effects: CardEffect[]): void {
+  if (target.hp <= 0) return;
+  const { duration } = ELEMENT_RULES[element];
+  if (element === 'fire') {
+    const { interval, burnDamage: damage } = TEMP_R3F.fire;
+    (target.burn ??= []).push({ next: now + interval, until: now + duration, interval, damage });
+  } else if (element === 'dark') {
+    const until = now + duration;
+    if (target.cursedUntil === until) return;
+    // TEMP_R3_ALIGN: one Curse multiplier, with the previous refresh policy.
+    target.cursedUntil = until;
+    addCardEffect(effects, { ...impact(target, element), kind: 'curse', duration });
+  } else if (applyControl(target, element === 'ice' ? 'freeze' : 'stun', now, duration)) {
+    addCardEffect(effects, { ...impact(target, element), kind: element === 'ice' ? 'freeze' : 'paralysis', duration });
+  }
+}
+
+function timeAfterStatus(until: number | undefined, now: number, dt: number): number {
+  if (until === undefined) return dt;
+  const remaining = now - until;
+  return remaining > EPSILON ? Math.min(dt, remaining) : 0;
+}
+
+function longestControl(first: number | undefined, second: number | undefined): number | undefined {
+  return first === undefined ? second : second === undefined ? first : Math.max(first, second);
+}
+
+function regenOf(profile: CompiledUnitProfile | undefined) {
+  let hp = 0;
+  let kind: BodyHeal = 'light-heal';
+  for (const card of profileCards(profile)) {
+    if ('regeneration' in card) { hp += card.regeneration.hp; kind = 'regeneration'; }
+    else if ('element' in card && card.element === 'light' && !('damageReduction' in card)) hp += ELEMENT_RULES.light.regeneration.hp;
+  }
+  return { hp, kind };
+}
+
+type CardEntry = NonNullable<ReturnType<typeof findSupportCard>>;
+type Attack = {
+  unit: Unit;
+  target: Unit | undefined;
+  primaryDamage: number;
+  splash: Unit[];
+  splashDamage: number;
+  cards: readonly CardEntry[];
+};
+
+type ElementalHit = ElementalDamage & {
+  unit: Unit;
+  target: Unit;
+  chanceReduction: number;
+  preventedDamage: number;
+};
+
+type Proc = 'applied' | 'resisted' | undefined;
+function rollElementalStatus(hit: ElementalHit, effective: number, targetSurvives: boolean): Proc {
+  const { unit, element, chanceReduction } = hit;
+  if (!targetSurvives || effective <= 0 || element === 'light' || unit.elementSeed === undefined) return undefined;
+  const roll = nextElementRoll(unit);
+  const { chance } = ELEMENT_RULES[element];
+  if (roll >= chance * 100) return undefined;
+  return roll < chance * (100 - chanceReduction) ? 'applied' : 'resisted';
+}
+
+type ThermalReaction = { direct: ReturnType<typeof damageOutcome>; bonus: number };
+export function effectiveElement(amount: number, lost: number, total: number): number {
+  return total > 0 ? centiHp(Math.min(amount, lost * amount / total)) : 0;
+}
+
+function planThermal(hits: readonly ElementalHit[], rawDamage: ReadonlyMap<Unit, number>, now: number) {
+  const procs = new Map<ElementalHit, Proc>();
+  const outcomes = new Map<Unit, ReturnType<typeof damageOutcome>>();
+  const fires = new Set<Unit>(), freezes = new Set<Unit>();
+  for (const hit of hits) {
+    const { element, target, amount } = hit;
+    const damage = rawDamage.get(target)!;
+    const outcome = outcomes.get(target) ?? damageOutcome(target, damage);
+    outcome.hp = centiHp(outcome.hp);
+    outcomes.set(target, outcome);
+    const lost = target.hp + (target.shieldHp ?? 0) - outcome.hp - outcome.shieldHp;
+    const effective = effectiveElement(amount, lost, damage);
+    const proc = rollElementalStatus(hit, effective, outcome.hp > 0);
+    procs.set(hit, proc);
+    if (outcome.hp <= 0) continue;
+    // TEMP: positive contact may be to the barrier. Zero Fire contact and direct lethal damage cannot react.
+    if (element === 'fire' && effective > 0) fires.add(target);
+    if ((element === 'ice' && proc === 'applied') || activeUntil(target.frozenUntil, now)) freezes.add(target);
+  }
+  const reactions = new Map<Unit, ThermalReaction>();
+  for (const target of fires) {
+    if (!freezes.has(target)) continue;
+    const bonus = mitigateElement(target, { element: TEMP_THERMAL_SHOCK_V1.element, amount: TEMP_THERMAL_SHOCK_V1.damage }).amount;
+    reactions.set(target, { direct: outcomes.get(target)!, bonus });
+  }
+  return { reactions, procs };
+}
+
+function healFromDamage(attacks: readonly Attack[], rawDamage: ReadonlyMap<Unit, number>,
+  bodyBeforeHit: ReadonlyMap<Unit, number>, thermal: ReadonlyMap<Unit, ThermalReaction> | undefined, now: number, effects: CardEffect[]): void {
+  const credited = new Map<Unit, { damage: number; percent: number }>();
+  // Attacks are already ordered by ID. The denominator includes non-card hits and splash.
+  for (const { unit, target, primaryDamage, cards } of attacks) {
+    const card = cards.find(card => card.kind === 'lifesteal');
+    if (!target || target.side === unit.side || unit.hp <= 0 || !card) continue;
+    const bodyLoss = bodyBeforeHit.get(target)! - (thermal?.get(target)?.direct.hp ?? target.hp);
+    if (bodyLoss <= 0 || primaryDamage <= 0) continue;
+    const share = bodyLoss * primaryDamage / rawDamage.get(target)!;
+    credited.set(unit, { damage: (credited.get(unit)?.damage ?? 0) + share, percent: card.definition.lifestealPercent });
+  }
+  for (const [unit, { damage, percent }] of credited) {
+    restoreBodyHp(unit, Math.floor(damage * percent / 100), 'lifesteal', now, effects);
+  }
 }
 
 export class Battle {
+  readonly #thermalShock: boolean;
+
+  constructor(options: Readonly<{ thermalShock?: boolean }> = {}) {
+    this.#thermalShock = options.thermalShock === true;
+  }
+
   private selected: readonly UnitKind[] = DEFAULT_LOADOUT;
   get loadout(): readonly UnitKind[] { return this.selected; }
   // Private fields keep the legacy preset-only serialized golden traces unchanged.
   #customProfiles: readonly (CompiledUnitProfile | undefined)[] = Object.freeze(Array(5).fill(undefined));
   #mode: BattleMode = 'solo';
+  #challengeRoster?: ChallengeRoster;
   #commanderBankDeadline?: number;
   get mode(): BattleMode { return this.#mode; }
+  get challengeRoster(): ChallengeRoster | undefined { return this.#challengeRoster; }
 
   setMode(mode: string): boolean {
     if (this.phase !== 'ready' || !Object.hasOwn(BATTLE_MODES, mode)) return false;
-    if (mode !== this.#mode) this.#commanderBankDeadline = undefined;
+    if (mode !== this.#mode) {
+      this.#commanderBankDeadline = undefined;
+      this.#challengeRoster = undefined;
+    }
     this.#mode = mode as BattleMode;
     return true;
   }
 
   private validSlot(slot: number): boolean { return Number.isInteger(slot) && slot >= 0 && slot < 5; }
+
+  private botLoadout(mode: Challenge): BotLoadout { return this.#challengeRoster?.slots ?? BOT_LOADOUTS[mode]; }
+
+  private selectChallengeRoster(mode: Challenge, seed: number): ChallengeRoster {
+    const select = (variant: number): BotLoadout => {
+      const slots: [...BotLoadout] = [...BOT_LOADOUTS[mode]];
+      for (const [index, [slot, recruit]] of BOT_VARIANTS[mode].entries()) {
+        if (variant & (1 << index)) slots[slot] = recruit;
+      }
+      return Object.freeze(slots);
+    };
+    let variant = seed % 4;
+    let slots = select(variant);
+    if (slots.every(({ kind, custom }, slot) => sameBuild(custom, this.getCustomProfile(slot))
+      && (custom !== undefined || kind === this.loadout[slot]))) {
+      // Four distinct rosters share the same stage identity. Only one can be a full mirror.
+      variant = (variant + 1) % 4;
+      slots = select(variant);
+    }
+    return Object.freeze({ mode, seed, variant, slots });
+  }
 
   getCustomProfile(slot: number): CompiledUnitProfile | undefined {
     return this.validSlot(slot) ? this.#customProfiles[slot] : undefined;
@@ -166,11 +449,11 @@ export class Battle {
 
   getSideSlotKind(side: Side, slot: number): UnitKind {
     if (!this.validSlot(slot)) throw new RangeError('Expected a battle slot from 0 to 4');
-    return side === 'enemy' && this.#mode !== 'solo' ? BOT_LOADOUTS[this.#mode][slot].kind : this.loadout[slot];
+    return side === 'enemy' && this.#mode !== 'solo' ? this.botLoadout(this.#mode)[slot].kind : this.loadout[slot];
   }
 
   getSideCustomProfile(side: Side, slot: number): CompiledUnitProfile | undefined {
-    return side === 'enemy' && this.#mode !== 'solo' ? BOT_LOADOUTS[this.#mode][slot]?.custom : this.getCustomProfile(slot);
+    return side === 'enemy' && this.#mode !== 'solo' ? this.botLoadout(this.#mode)[slot]?.custom : this.getCustomProfile(slot);
   }
 
   getSideSlotProfile(side: Side, slot: number) {
@@ -199,6 +482,7 @@ export class Battle {
   }
 
   prepare(): void {
+    this.#challengeRoster = undefined;
     this.start();
     this.phase = 'ready';
     this.event = 'Chọn đúng năm loại quân rồi bấm Bắt đầu.';
@@ -215,9 +499,18 @@ export class Battle {
   event = 'Bấm Bắt đầu để đấu với Bot.';
   botChoice: { slot: number; reason: string; at: number } | undefined;
   private nextId = 0;
+  #elementSpawns = { friendly: 0, enemy: 0 };
   private botDecisionIn: number = TEMP_R1C.botDecisionSeconds;
+  #cardEffects: Readonly<{ round: number; time: number; events: readonly CardEffect[] }> =
+    Object.freeze({ round: 0, time: 0, events: NO_CARD_EFFECTS });
+  get cardEffects() { return this.#cardEffects; }
 
-  start(): void {
+  start(pveSeed?: number): void {
+    if (this.#mode !== 'solo' && this.phase === 'ready' && pveSeed !== undefined) {
+      if (!Number.isInteger(pveSeed) || pveSeed < 0 || pveSeed > 0xffffffff) throw new RangeError('Expected a 32-bit unsigned PvE seed');
+      this.#challengeRoster = this.selectChallengeRoster(this.#mode, pveSeed);
+    }
+    this.#cardEffects = Object.freeze({ round: this.#cardEffects.round + 1, time: 0, events: NO_CARD_EFFECTS });
     this.phase = 'running';
     this.gold = { friendly: DEMO.initialGold, enemy: DEMO.initialGold };
     this.cooldowns = { friendly: DEFAULT_LOADOUT.map(() => 0), enemy: DEFAULT_LOADOUT.map(() => 0) };
@@ -227,6 +520,7 @@ export class Battle {
     this.hits = 0;
     this.units = [];
     this.nextId = 0;
+    this.#elementSpawns = { friendly: 0, enemy: 0 };
     this.botDecisionIn = TEMP_R1C.botDecisionSeconds;
     this.botChoice = undefined;
     this.#commanderBankDeadline = undefined;
@@ -257,27 +551,35 @@ export class Battle {
     // A background tab never causes a large burst of movement or damage on return.
     const dt = Math.min(seconds, MAX_STEP_SECONDS);
     this.elapsed += dt;
+    const effects: CardEffect[] = [];
     for (const side of ['friendly', 'enemy'] as const) {
       this.gold[side] = Math.min(DEMO.maxGold, this.gold[side] + DEMO.goldPerSecond * dt);
       this.cooldowns[side] = this.cooldowns[side].map(cooldown => Math.max(0, cooldown - dt));
     }
     for (const unit of this.units) {
+      tickBurn(unit, this.elapsed, effects);
       if (unit.hp <= 0) continue;
-      unit.attackIn -= dt;
-      unit.flash = Math.max(0, unit.flash - dt);
+      const until = longestControl(unit.frozenUntil, unit.paralyzedUntil);
+      const actionTime = timeAfterStatus(until, this.elapsed, dt);
+      unit.attackIn -= actionTime;
+      unit.flash = Math.max(0, unit.flash - actionTime);
     }
     // Move Spears first: pursuers must approach their new position, not stop at the old one.
     // Each group still uses one snapshot for both sides; allies may overlap, opponents may not cross.
     for (const support of [true, false]) {
       const moves = this.units.filter(unit => unit.hp > 0 && isSupport(unit) === support)
-        .map(unit => ({ unit, x: this.nextX(unit, dt) }));
+        .map(unit => {
+          const until = longestControl(longestControl(unit.frozenUntil, unit.paralyzedUntil), unit.rootedUntil);
+          const time = timeAfterStatus(until, this.elapsed, dt);
+          return { unit, x: time > 0 ? this.nextX(unit, time) : unit.x };
+        });
       for (const { unit, x } of moves) unit.x = x;
       this.assertBattleInvariant();
     }
     // Select every hit before applying damage: a same-tick lethal hit cannot cancel a reply.
-    const attacks: { unit: Unit; target: Unit | undefined; splash: Unit[]; splashDamage: number }[] = [];
+    const attacks: Attack[] = [];
     for (const unit of [...this.units].sort((a, b) => a.id - b.id)) {
-      if (unit.hp <= 0) continue;
+      if (unit.hp <= 0 || timeAfterStatus(longestControl(unit.frozenUntil, unit.paralyzedUntil), this.elapsed, dt) === 0) continue;
       const { target, distance } = this.targetAhead(unit);
       if (distance > unit.attackRange + EPSILON) {
         unit.engaged = false;
@@ -298,33 +600,124 @@ export class Battle {
           ? unit.attackInterval : unit.attackIn + unit.attackInterval;
         unit.flash = 0.15;
         const behavior = behaviorOf(unit);
-        const splash = behavior.kind === 'splash' && target ? this.units
+        const cards = profileCards(unit.profile).map(card => findSupportCard(card.id)!);
+        const cardSplash = cards.find(card => card.kind === 'shockwave')?.definition.splash;
+        const radius = cardSplash?.radius ?? (behavior.kind === 'splash' ? behavior.radius + EPSILON : undefined);
+        const splash = radius !== undefined && target ? this.units
           .filter(other => other !== target && other.side !== unit.side && other.hp > 0
-            && Math.abs(other.x - target.x) <= behavior.radius + EPSILON)
+            && Math.abs(other.x - target.x) <= radius)
           .sort((a, b) => Math.abs(a.x - target.x) - Math.abs(b.x - target.x) || a.id - b.id) : [];
-        attacks.push({ unit, target, splash, splashDamage: behavior.kind === 'splash' ? behavior.damage : 0 });
+        const splashDamage = cardSplash?.damage ?? (behavior.kind === 'splash' ? behavior.damage : 0);
+        attacks.push({ unit, target, primaryDamage: unit.damage, splash, splashDamage, cards });
       }
     }
     // Hits are simultaneous. Round once per target so attack IDs cannot change barrier spillover.
     const damageByTarget = new Map<Unit, number>();
-    for (const { unit, target, splash, splashDamage } of attacks) {
-      if (target) damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + unit.damage);
-      else if (unit.side === 'friendly') this.enemyHp = Math.max(0, this.enemyHp - unit.damage);
-      else this.playerHp = Math.max(0, this.playerHp - unit.damage);
-      for (const other of splash) damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + splashDamage);
+    const elementalHits: ElementalHit[] = [];
+    let beforeElement: Map<Unit, number> | undefined;
+    let bodyDamageByTarget: Map<Unit, number> | undefined;
+    let beforeShockwave: Map<Unit, number> | undefined;
+    for (const { unit, target, primaryDamage, splash, splashDamage, cards } of attacks) {
+      if (target) {
+        damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + primaryDamage);
+        if (cards.some(card => card.kind === 'lifesteal')) {
+          (bodyDamageByTarget ??= new Map()).set(target, target.hp);
+        }
+        for (const card of cards) {
+          if (card.kind !== 'enchant') continue;
+          const { element } = card.definition;
+          const raw = ELEMENT_RULES[element].damage;
+          const { amount, chanceReduction } = mitigateElement(target, { element, amount: raw });
+          damageByTarget.set(target, damageByTarget.get(target)! + amount);
+          elementalHits.push({ unit, target, element, amount, chanceReduction, preventedDamage: centiHp(raw - amount) });
+          (beforeElement ??= new Map()).set(target, target.hp + (target.shieldHp ?? 0));
+        }
+      } else if (unit.side === 'friendly') this.enemyHp = Math.max(0, this.enemyHp - primaryDamage);
+      else this.playerHp = Math.max(0, this.playerHp - primaryDamage);
+      for (const other of splash) {
+        damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + splashDamage);
+        if (splashDamage > 0 && cards.some(card => card.kind === 'shockwave')) {
+          (beforeShockwave ??= new Map()).set(other, other.hp + (other.shieldHp ?? 0));
+        }
+      }
       if (unit.side === 'friendly') {
         this.hits += 1;
         const name = unit.profile?.name ?? TEMP_R1D_UNITS[unit.kind].name;
         this.event = target ? `${name} đánh trúng lính địch!` : `${name} đánh trúng căn cứ địch!`;
       } else this.event = target ? 'Đơn vị ta đang giao chiến.' : 'Căn cứ ta đang bị tấn công!';
     }
-    for (const [target, damage] of damageByTarget) applyDamage(target, damage);
+    if (beforeElement) for (const target of beforeElement.keys()) damageByTarget.set(target, centiHp(damageByTarget.get(target)!));
+    const thermal = this.#thermalShock && elementalHits.length ? planThermal(elementalHits, damageByTarget, this.elapsed) : undefined;
+    const reactions: CardEffect[] | undefined = thermal?.reactions.size ? [] : undefined;
+    for (const [target, damage] of damageByTarget) {
+      const reaction = thermal?.reactions.get(target);
+      applyDamage(target, reaction ? centiHp(damage + reaction.bonus) : damage);
+      if (beforeElement?.has(target) || !Number.isInteger(damage)) target.hp = centiHp(target.hp);
+      if (reaction) {
+        delete target.frozenUntil;
+        reactions!.push({ ...impact(target, TEMP_THERMAL_SHOCK_V1.element), kind: 'thermal-shock',
+          amount: centiHp(Math.max(0, reaction.direct.hp - target.hp)),
+          barrierDamage: Math.max(0, reaction.direct.shieldHp - (target.shieldHp ?? 0)) });
+      }
+    }
+    if (beforeShockwave) for (const { unit, target, splash, cards } of attacks) {
+      if (!target || !cards.some(card => card.kind === 'shockwave')) continue;
+      const secondaryCount = splash.filter(other => {
+        const direct = thermal?.reactions.get(other)?.direct ?? other;
+        return (beforeShockwave.get(other) ?? 0) > direct.hp + (direct.shieldHp ?? 0);
+      }).length;
+      if (secondaryCount > 0) addCardEffect(effects, {
+        kind: 'shockwave', unitId: unit.id, side: unit.side, targetId: target.id, x: target.x, secondaryCount,
+      });
+    }
     this.assertBattleInvariant(); // Invalid state must never be resolved in either side's favor.
     if (this.enemyHp <= 0 || this.playerHp <= 0) {
       this.phase = this.enemyHp <= 0 ? 'won' : 'lost';
       this.event = this.phase === 'won' ? 'Thắng — căn cứ địch đã bị phá. Bấm Chơi lại để thử tiếp.' : 'Thua — căn cứ ta đã bị phá. Bấm Chơi lại để thử tiếp.';
     }
     this.units = this.units.filter(unit => unit.hp > 0);
+    if (this.phase === 'running') {
+      for (const unit of this.units) {
+        if (unit.rootedUntil !== undefined && !activeUntil(unit.rootedUntil, this.elapsed)) delete unit.rootedUntil;
+        if (unit.frozenUntil !== undefined && this.elapsed + EPSILON >= unit.frozenUntil) delete unit.frozenUntil;
+        if (unit.paralyzedUntil !== undefined && this.elapsed + EPSILON >= unit.paralyzedUntil) delete unit.paralyzedUntil;
+        if (unit.cursedUntil !== undefined && this.elapsed + EPSILON >= unit.cursedUntil) delete unit.cursedUntil;
+      }
+      for (const hit of elementalHits) {
+        const { target, element, amount, preventedDamage } = hit;
+        const reaction = thermal?.reactions.get(target);
+        const direct = reaction?.direct ?? target;
+        const loss = beforeElement!.get(target)! - direct.hp - (direct.shieldHp ?? 0);
+        if (loss <= 0) continue;
+        const actual = effectiveElement(amount, loss, damageByTarget.get(target)!);
+        if (actual > 0) addCardEffect(effects, { ...impact(target, element), kind: 'elemental-hit', amount: actual });
+        const proc = thermal ? thermal.procs.get(hit) : rollElementalStatus(hit, actual, target.hp > 0);
+        if (proc === 'applied' && element !== 'light' && !(element === 'ice' && reaction)) {
+          applyElementalStatus(target, element, this.elapsed, effects);
+        }
+        const prevented = proc === 'resisted';
+        if (preventedDamage > 0 || prevented) {
+          addCardEffect(effects, { ...impact(target, element), kind: 'resistance', amount: preventedDamage, prevented });
+        }
+      }
+      if (bodyDamageByTarget) healFromDamage(attacks, damageByTarget, bodyDamageByTarget, thermal?.reactions, this.elapsed, effects);
+      // A pulse can only affect survivors of this step, before the next paid Bot spawn.
+      for (const unit of this.units) {
+        const due = unit.nextRegenerationAt;
+        if (due === undefined || this.elapsed + EPSILON < due) continue;
+        const { hp, kind } = regenOf(unit.profile);
+        restoreBodyHp(unit, hp, kind, this.elapsed, effects);
+        unit.nextRegenerationAt = due + HP_REGEN_INTERVAL;
+      }
+    }
+    if (reactions) {
+      effects.splice(Math.max(0, CARD_EFFECTS_PER_STEP - reactions.length));
+      for (const reaction of reactions) addCardEffect(effects, reaction);
+    }
+    if (effects.length > 0 || this.#cardEffects.events.length > 0) {
+      this.#cardEffects = Object.freeze({ round: this.#cardEffects.round, time: this.elapsed,
+        events: effects.length ? Object.freeze(effects) : NO_CARD_EFFECTS });
+    }
     // Like Player input between frames, a paid Bot summon starts acting next step.
     this.botDecisionIn -= dt;
     if (this.phase === 'running' && this.botDecisionIn <= EPSILON) {
@@ -458,7 +851,7 @@ export class Battle {
     const durableFoe = threat !== undefined && threat.hp + (threat.shieldHp ?? 0) >= TEMP_R1D_UNITS.axe.hp;
     if (!threat && advancing && own.length >= 2 && this.#commanderBankDeadline === undefined) return undefined;
 
-    const choices = BOT_LOADOUTS[mode].flatMap(({ kind, custom }, slot) => {
+    const choices = this.botLoadout(mode).flatMap(({ kind, custom }, slot) => {
       if (this.cooldowns.enemy[slot] > 0) return [];
       const profile = custom ?? TEMP_R1D_UNITS[kind];
       const dps = profile.damage / profile.attackInterval;
@@ -529,6 +922,7 @@ export class Battle {
     const kind = this.getSideSlotKind(side, slot);
     const custom = this.getSideCustomProfile(side, slot);
     const profile = custom ?? TEMP_R1D_UNITS[kind];
+    const cards = profileCards(custom);
     this.units.push({
       id: this.nextId++, side, kind: custom ? 'sword' : kind,
       // Spawn inside base attack range so reinforcements cannot appear behind an attacker.
@@ -540,6 +934,10 @@ export class Battle {
       attackRange: profile.attackRange,
       attackIn: 0, engaged: false, flash: 0,
       ...(custom ? { profile: custom, sourceSlot: slot, shieldHp: custom.shieldHp } : {}),
+      ...(regenOf(custom).hp > 0 ? { nextRegenerationAt: this.elapsed + HP_REGEN_INTERVAL } : {}),
+      ...(cards.some(card => 'element' in card && !('damageReduction' in card) && ELEMENT_RULES[card.element].chance > 0)
+        ? { elementSeed: ((0x85a308d3 + Math.imul(this.#elementSpawns[side]++, 0x9e3779b9)) ^ Math.imul(slot, 0x9e3779b9)) >>> 0 || 1 }
+        : {}),
     });
   }
 }

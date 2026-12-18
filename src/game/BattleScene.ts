@@ -1,9 +1,10 @@
 import Phaser from 'phaser';
 import { Battle, DEMO, TEMP_R1D, TEMP_R1D_UNITS } from './Battle';
-import type { Unit, UnitKind } from './Battle';
+import type { CardEffect, Unit, UnitKind } from './Battle';
 import type { AppearanceId } from './Appearance';
 import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig, visualPose } from './WeaponVisual';
-import type { VisualGrip } from './WeaponVisual';
+import type { ElementalTint, VisualGrip } from './WeaponVisual';
+import { ELEMENT_LABEL, TEMP_R3A } from './UnitBuild';
 
 const DRAW_Y = { sword: 0, axe: -6, shield: 6, gladiator: -12, spear: -18, hammer: 12 } as const;
 const PRESET_VISUALS = {
@@ -15,15 +16,69 @@ const PRESET_VISUALS = {
   hammer: { appearanceId: 'actor_3_6', weaponId: 'war_hammer', gripMode: 'one_hand' },
 } as const satisfies Record<UnitKind, { appearanceId: AppearanceId; weaponId: string; gripMode: VisualGrip }>;
 const hasRig = (unit: Unit): boolean => !unit.profile || hasWeaponVisual(unit.profile.weaponId);
+type ScreenRect = { x: number; y: number; width: number; height: number };
+const MAX_VISIBLE_CARD_CUES = 6;
+const ELEMENT_CUE = {
+  fire: { text: '#ffc190', line: 0xffa562 },
+  ice: { text: '#a7eaff', line: 0x8ddbff },
+  electric: { text: '#ffdf94', line: 0xf5c36b },
+  light: { text: '#fff0ad', line: 0xffdc83 },
+  dark: { text: '#ddc4ff', line: 0xbe91f5 },
+} as const;
+const FALLBACK_TINT = {
+  burn: { body: 0xe99465, head: 0xf3be93 },
+  freeze: { body: 0x8ad8ed, head: 0xbcecf4 },
+  paralysis: { body: 0xd9b56b, head: 0xffe1a2 },
+  curse: { body: 0xa68bc8, head: 0xe2caef },
+} as const;
+const TIMED_STATUS_LABEL = { freeze: 'Đóng băng', paralysis: 'Tê liệt', curse: 'Nguyền rủa' } as const;
+
+function elementalTint(unit: Unit, elapsed: number): ElementalTint | undefined {
+  // Freeze takes precedence during overlap. Read live status, never the longer-lived popup.
+  if (unit.frozenUntil !== undefined && elapsed < unit.frozenUntil) return 'freeze';
+  if (unit.paralyzedUntil !== undefined && elapsed < unit.paralyzedUntil) return 'paralysis';
+  if (unit.burn?.length) return 'burn';
+  if (unit.cursedUntil !== undefined && elapsed < unit.cursedUntil) return 'curse';
+  return undefined;
+}
+
+function cueStyle(effect: CardEffect): { label: string; color: string } {
+  if ('element' in effect) {
+    const element = ELEMENT_LABEL[effect.element];
+    const color = ELEMENT_CUE[effect.element].text;
+    if ('duration' in effect) return { label: `${TIMED_STATUS_LABEL[effect.kind]} · ${effect.duration}s`, color };
+    if (effect.kind === 'burn') return { label: `Thiêu đốt −${effect.amount}`, color };
+    if (effect.kind === 'thermal-shock') {
+      const label = effect.amount > 0 ? `Sốc nhiệt +${effect.amount}`
+        : effect.barrierDamage > 0 ? `Bốc hơi · Khiên −${effect.barrierDamage}` : 'Bốc hơi';
+      return { label, color: '#ffddaf' };
+    }
+    if (effect.kind === 'resistance') {
+      const reduction = effect.amount > 0 ? ` −${effect.amount}` : '';
+      return { label: `Kháng ${element}${reduction}${effect.prevented ? ' · Chặn trạng thái' : ''}`, color: '#dce9b5' };
+    }
+    return { label: `${element} −${effect.amount}`, color };
+  }
+  if (effect.kind === 'shockwave') return { label: `Chấn động · ${effect.secondaryCount} lính`, color: '#ffdb92' };
+  if (effect.kind === 'light-heal') return { label: `✦ Ánh sáng +${effect.amount} HP`, color: ELEMENT_CUE.light.text };
+  if (effect.kind === 'immediate-heal') return { label: `✦ Hồi máu +${effect.amount} HP`, color: '#b6f7df' };
+  return { label: effect.kind === 'lifesteal' ? `♥ Hấp huyết +${effect.amount} HP` : `✦ Tái tạo +${effect.amount} HP`, color: '#b6f7df' };
+}
 
 export class BattleScene extends Phaser.Scene {
   private readonly battle: Battle;
   private readonly onUpdate: () => void;
   private drawing!: Phaser.GameObjects.Graphics;
+  private cardDrawing?: Phaser.GameObjects.Graphics;
   private message!: Phaser.GameObjects.Text;
   private readonly unitLabels = new Map<number, Phaser.GameObjects.Text>();
   private readonly visualRigs = new Map<number, WeaponRig>();
   private readonly labelRows = new Map<number, number>();
+  private readonly poseClocks = new Map<number, { time: number; sampledAt: number; pausedUntil: number }>();
+  private readonly cardCues = new Map<CardEffect, { text: Phaser.GameObjects.Text; until: number }>();
+  private seenEffects?: Battle['cardEffects'];
+  private cueTime = 0;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private viewport = { left: 0, top: 0, zoom: 1 };
   private view: 'follow' | 'friendly' | 'enemy' | 'overview' = 'follow';
 
@@ -46,15 +101,34 @@ export class BattleScene extends Phaser.Scene {
     this.paint();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       for (const rig of this.visualRigs.values()) rig.destroy();
-      this.visualRigs.clear(); this.unitLabels.clear(); this.labelRows.clear();
+      for (const effect of this.cardCues.keys()) this.removeCardCue(effect);
+      this.cardDrawing = undefined;
+      this.visualRigs.clear(); this.unitLabels.clear(); this.labelRows.clear(); this.poseClocks.clear();
     });
   }
 
   update(_time: number, delta: number): void {
-    if (!document.hidden) this.battle.step(delta / 1000);
+    if (!document.hidden) {
+      this.battle.step(delta / 1000);
+      this.cueTime += Math.min(delta, 100);
+    }
     this.positionCamera();
     this.paint();
     this.onUpdate();
+  }
+
+  private poseTime(unit: Unit): number {
+    const now = this.battle.elapsed;
+    const until = Math.max(unit.frozenUntil ?? now, unit.paralyzedUntil ?? now);
+    const clock = this.poseClocks.get(unit.id);
+    if (!clock) {
+      if (until > now) this.poseClocks.set(unit.id, { time: now, sampledAt: now, pausedUntil: until });
+      return now;
+    }
+    clock.time += Math.max(0, now - Math.max(clock.sampledAt, clock.pausedUntil));
+    clock.sampledAt = now;
+    clock.pausedUntil = until;
+    return clock.time;
   }
 
   private paint(): void {
@@ -73,6 +147,8 @@ export class BattleScene extends Phaser.Scene {
     this.base(DEMO.enemyBaseX, 0xe88a72, this.battle.enemyHp / DEMO.baseHp);
 
     const livingIds = new Set(this.battle.units.map(unit => unit.id));
+    if (this.battle.cardEffects.round !== this.seenEffects?.round) this.poseClocks.clear();
+    for (const id of this.poseClocks.keys()) if (!livingIds.has(id)) this.poseClocks.delete(id);
     const visualIds = new Set(this.battle.units.filter(hasRig).map(unit => unit.id));
     for (const [id, rig] of this.visualRigs) {
       if (!visualIds.has(id)) { rig.destroy(); this.visualRigs.delete(id); }
@@ -86,7 +162,9 @@ export class BattleScene extends Phaser.Scene {
       const direction = friendly ? 1 : -1;
       // Visual offset only: combat still uses the shared lane coordinate.
       const offset = DRAW_Y[unit.kind];
-      const bob = Math.sin(this.battle.elapsed * 10 + unit.id) * 1.5 + offset;
+      const poseTime = this.poseTime(unit);
+      const bob = Math.sin(poseTime * 10 + unit.id) * 1.5 + offset;
+      const status = elementalTint(unit, this.battle.elapsed);
       g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
       if (visualIds.has(unit.id)) {
         const { weaponId, gripMode, appearanceId } = unit.profile ?? PRESET_VISUALS[unit.kind];
@@ -101,13 +179,15 @@ export class BattleScene extends Phaser.Scene {
           if (unit.flash > 0) frame = 2;
           else if (unit.attackIn <= Math.max(.12, windup)) frame = unit.attackIn < .10 ? 1 : 0;
         }
-        const pose = visualPose(weaponId, gripMode, this.battle.elapsed * 1000, frame, false, appearanceId);
+        const pose = visualPose(weaponId, gripMode, poseTime * 1000, frame, false, appearanceId);
         rig.root.setPosition(unit.x, 280 + offset);
-        rig.setPose(weaponId, gripMode, pose, friendly ? 'right' : 'left', showShield, unit.side, appearanceId, unit.profile?.build.equipment);
+        rig.setPose(weaponId, gripMode, pose, friendly ? 'right' : 'left', showShield, unit.side, appearanceId, unit.profile?.build.equipment, status);
       } else if (unit.profile) {
+        const tint = status ? FALLBACK_TINT[status] : undefined;
+        const bodyColor = unit.flash > 0 ? 0xffefc6 : color;
         g.lineStyle(2, color).strokeEllipse(unit.x, 282 + offset, 30, 8);
-        g.fillStyle(unit.flash > 0 ? 0xffefc6 : color).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
-        g.fillStyle(0xe9f3dd).fillCircle(unit.x, 239 + bob, 7);
+        g.fillStyle(tint?.body ?? bodyColor).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
+        g.fillStyle(tint?.head ?? 0xe9f3dd).fillCircle(unit.x, 239 + bob, 7);
         const family = unit.profile.family;
         const reach = unit.flash > 0 ? unit.attackRange : Math.min(unit.attackRange, 24);
         const tipX = unit.x + direction * reach;
@@ -128,7 +208,7 @@ export class BattleScene extends Phaser.Scene {
       }
       label.setVisible(false);
     }
-    this.paintLabels();
+    this.paintCardCues(this.paintLabels());
     const labels = { ready: 'CHỜ LỆNH TRIỆU HỒI', running: '', won: 'THẮNG — GIỮ VỮNG CHIẾN TUYẾN', lost: 'THUA — THỬ MỘT NHỊP TRIỆU HỒI KHÁC' };
     this.message.setText(labels[this.battle.phase]);
     this.game.canvas.dataset.rigs = JSON.stringify([...this.visualRigs].map(([id, rig]) => ({ id, ...rig.inspect() })));
@@ -138,7 +218,7 @@ export class BattleScene extends Phaser.Scene {
     this.game.canvas.dataset.displayObjects = String(this.children.length);
   }
 
-  private paintLabels(): void {
+  private paintLabels(): ScreenRect[] {
     // HUD grouping only. A group reports SUM(body HP) and SUM(barrier HP), never a new combat unit.
     // Group within a bounded screen span; preserve the row of surviving leaders to avoid shuffling.
     const { left, top, zoom } = this.viewport, width = this.scale.width;
@@ -183,6 +263,86 @@ export class BattleScene extends Phaser.Scene {
       readings.push({ id, side: leader.side, members: group.map(u => u.id), text, row, x: x - half, y, width: barWidth, height: label.height + 10, hp, maxHp, shieldHp, maxShield });
     }
     this.game.canvas.dataset.labels = JSON.stringify(readings);
+    return readings;
+  }
+
+  private removeCardCue(effect: CardEffect): void {
+    this.cardCues.get(effect)?.text.destroy();
+    this.cardCues.delete(effect);
+  }
+
+  private paintCardCues(occupied: ScreenRect[]): void {
+    const batch = this.battle.cardEffects;
+    if (batch !== this.seenEffects) {
+      if (batch.round !== this.seenEffects?.round) {
+        for (const effect of this.cardCues.keys()) this.removeCardCue(effect);
+      }
+      this.seenEffects = batch;
+      for (const effect of batch.events) {
+        for (const active of this.cardCues.keys()) {
+          if (active.unitId === effect.unitId && (active.kind === effect.kind
+            || (effect.kind === 'thermal-shock' && active.kind === 'freeze'))) this.removeCardCue(active);
+        }
+        if (this.cardCues.size >= MAX_VISIBLE_CARD_CUES) {
+          this.removeCardCue(this.cardCues.keys().next().value!);
+        }
+        const { label, color } = cueStyle(effect);
+        const text = this.add.text(0, 0, label, {
+          fontFamily: 'system-ui, sans-serif', fontSize: '14px', fontStyle: 'bold',
+          color,
+          backgroundColor: '#09181d', padding: { left: 5, right: 5, top: 2, bottom: 2 },
+        }).setOrigin(.5, 0).setDepth(3);
+        this.cardCues.set(effect, { text, until: this.cueTime + (effect.kind === 'shockwave' || effect.kind === 'thermal-shock' ? 850 : 1100) });
+      }
+    }
+    const { left, top, zoom } = this.viewport, { width, height } = this.scale;
+    const readings = [];
+    this.cardDrawing?.clear();
+    for (const [effect, cue] of this.cardCues) {
+      const positioned = 'x' in effect;
+      const unit = positioned ? undefined : this.battle.units.find(u => u.id === effect.unitId && u.hp > 0);
+      const leftMs = cue.until - this.cueTime;
+      if (leftMs <= 0 || (!positioned && !unit)) { this.removeCardCue(effect); continue; }
+      const anchorX = positioned ? effect.x : unit!.x;
+      const screenX = (anchorX - left) * zoom;
+      cue.text.setVisible(false);
+      if (screenX < 0 || screenX > width) continue;
+      const alpha = this.reducedMotion.matches ? 1 : Math.min(1, leftMs / 220);
+      const g = this.cardDrawing ??= this.add.graphics().setDepth(1);
+      if (effect.kind === 'shockwave') {
+        g.lineStyle(2.5 / zoom, 0xffda8a, .9 * alpha).strokeEllipse(anchorX, 281, TEMP_R3A.splash.radius * 2, 17);
+      }
+      const x = Phaser.Math.Clamp(screenX + (unit ? (effect.side === 'friendly' ? -23 : 23) : 0),
+        cue.text.width / 2 + 4, width - cue.text.width / 2 - 4);
+      const rect = { x: x - cue.text.width / 2, y: 0, width: cue.text.width, height: cue.text.height + (unit ? 6 : 0) };
+      const baseline = Phaser.Math.Clamp((296 - top) * zoom, 4, height - rect.height - 4);
+      const row = [0, 27, -27, 54, -54].map(offset => baseline + offset).find(y =>
+        y >= 4 && y + rect.height <= height - 4 && occupied.every(other =>
+          rect.x + rect.width + 4 <= other.x || other.x + other.width + 4 <= rect.x
+          || y + rect.height + 3 <= other.y || other.y + other.height + 3 <= y));
+      if (row === undefined) continue;
+      rect.y = row;
+      occupied.push(rect);
+      const lx = left + x / zoom, ly = top + row / zoom;
+      cue.text.setPosition(lx, ly).setScale(1 / zoom).setAlpha(alpha).setVisible(true);
+      const color = 'element' in effect ? ELEMENT_CUE[effect.element].line
+        : effect.kind === 'light-heal' ? ELEMENT_CUE.light.line : unit ? 0xa6f8d6 : 0xffda8a;
+      if ('element' in effect && effect.kind !== 'resistance') {
+        g.lineStyle(2 / zoom, color, .85 * alpha).strokeEllipse(anchorX, 281, 26, 9);
+      }
+      if (effect.kind === 'light-heal' && unit) {
+        g.lineStyle(2 / zoom, color, .7 * alpha).strokeEllipse(anchorX, 280 + DRAW_Y[unit.kind], 28, 9);
+      }
+      g.lineStyle(1 / zoom, color, .6 * alpha).lineBetween(lx, ly, anchorX, unit ? 268 + DRAW_Y[unit.kind] : 289);
+      if (unit) {
+        const barX = left + rect.x / zoom, barY = ly + cue.text.height / zoom;
+        g.fillStyle(0x09181d, alpha).fillRect(barX, barY, rect.width / zoom, 5 / zoom);
+        g.fillStyle(color, alpha).fillRect(barX, barY, rect.width / zoom * unit.hp / unit.maxHp, 3 / zoom);
+      }
+      readings.push({ ...effect, text: cue.text.text, ...rect });
+    }
+    this.game.canvas.dataset.cardEffects = JSON.stringify(readings);
+    this.game.canvas.dataset.cardCueCount = String(this.cardCues.size);
   }
 
   private positionCamera(): void {

@@ -5,6 +5,7 @@ export default defineConfig({
   publicDir: false,
   envDir: false,
   server: {
+    watch: { ignored: ['**/.codex/**', '**/prompts/**'] },
     fs: { deny: [
       '**/.git/**', '**/prompts/**', '**/.codex/**', '**/.env', '**/.env.*',
       '**/*credentials*.json', '**/id_rsa', '**/id_ed25519',

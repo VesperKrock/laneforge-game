@@ -1,12 +1,22 @@
 # Roadmap LaneForge — Modular Unit + Weapon System
 
-## R4B + R4C + R4D — RELEASE ACCEPTANCE
+## R3 Preview 18/72 — Owner duyệt phát hành thử nghiệm
+
+18 thẻ thử nghiệm có đủ artwork. Giao diện **Chơi** có ba tab Chuẩn bị, Xưởng và Chiến đấu. **Phân tích** hiển thị toàn trang cùng thông tin kỹ thuật. Hai giao diện dùng chung đội hình, nháp, tiến trình PvE và trận đang diễn ra.
+
+Solo Mirror dùng cùng năm build đã áp dụng. Ba ải PvE chọn đội Bot riêng từ bốn biến thể theo seed và giữ đội đó khi Chơi lại. Về chuẩn bị rồi Bắt đầu sẽ chọn seed mới. Hệ thẻ và roster thử nghiệm còn `BALANCE_HOLD`. Sốc nhiệt tắt mặc định.
+
+**R3 Complete 72/72** còn mở. 54 thẻ còn lại, ánh xạ hạng và cân bằng cuối cần quyết định riêng. Lịch sử R4 public được ghi bên dưới.
+
+## R4A–R4D — PUBLIC `552abf71d6c426de8707fae2515f1e131fe6f05d`
 
 Ba ải PvE dùng đội hình Bot riêng, mỗi ải năm slot cố định kết hợp preset và custom có trang bị. Solo vẫn dùng đội hình mirror. Xưởng tiếp tục quản lý năm slot Player. Hai phe dùng cùng luật mua quân và chiến đấu. R3 thẻ tiếp tục tạm hoãn.
 
 Đột Kích mở sẵn. Thắng ải đang mở để mở ải kế tiếp, với tiến trình lưu trên trình duyệt. Sáu quân preset dùng lại sprite actor và vũ khí trong combat. Khiên preset là hình trang trí. Bardiche tiếp tục OPEN_ART.
 
 Final QA đạt 211/211 trong từng lượt 1 và 2 workers. R4D kiểm tra lại công bằng với preset, quân nhanh, đội Khiên–hỗ trợ và đội nặng/AOE. Cả ba ải có đường thắng hợp lệ trên hai lịch bước mô phỏng. Kết quả đủ cho nghiệm thu PvE hiện tại và giữ bộ chỉ số đã duyệt. Cân bằng dài hạn, QA điện thoại thật và hình chồng khi quân dồn cụm còn mở.
+
+Ngày 16/12/2026, workflow phát hành thành công trên `main`. GitHub Pages phục vụ đúng SHA-256 của 30/30 artifact. Smoke desktop và mobile 390×844 kiểm tra Solo, chọn và khóa ải, triệu hồi và chơi lại với 0 lỗi console/network. [GitHub Actions](https://github.com/VesperKrock/laneforge-game/actions/runs/49644712840) · [GitHub Pages](https://vesperkrock.github.io/laneforge-game/)
 
 ## R4A + R4A.1 + R4A.2 — PUBLIC `a5206de4bd1ac4dede54bbb55f0a7694f61f3de0`
 
@@ -49,7 +59,7 @@ Mặc định vẫn là sáu preset R1D, chọn năm loại khác nhau làm đ�
 | R2C — PUBLISHED | Xưởng năm custom loadout độc lập cùng preset, UX mobile | Đã phát hành; có thể lắp các bản giống nhau; chưa thêm nút copy hay lưu dữ liệu |
 | R2D — PUBLISHED | Giáp/phụ kiện cộng chỉ số; không có DEF/MDEF/STR/KG | Baseline đã phát hành như trên; giữ nguyên số TEMP_R2D trong DECISIONS.md |
 | R2W1 — VISUAL INTEGRATION | Short Sword, Axe, Spear, War Hammer dùng sprite thật; 19 active còn lại và preset dùng fallback hình học; giáp/phụ kiện vẫn là placeholder | Full regression 1 và 2 workers; QA desktop/mobile 390×844, hai phe, rig lifecycle; exact asset hashes; Gate source/index/dist và audit trước phát hành |
-| R3 — DEFERRED | Thẻ hỗ trợ, nội tại/modifier/xung đột | Owner ưu tiên PvE trước thẻ |
+| R3 Preview 18/72 | 18 thẻ thử nghiệm và nền ô theo trang bị. Sốc nhiệt chỉ bật trong kiểm thử | 54 thẻ còn lại, cân bằng, hạng và ô Lõi tiếp tục để mở. [Luật và trạng thái](SPELL_CARDS.md) |
 | R4A–R4A.2 — PUBLIC | Ba thử thách PvE KHÓ/KHÓ+, dùng cùng năm build Player/Bot | Phát hành tại `a5206de4bd1ac4dede54bbb55f0a7694f61f3de0` |
 | R4D — ACCEPTED | Nghiệm thu công bằng và đường thắng của ba ải PvE | Kế thừa 211/211 × 2 lượt trên cùng byte của mã chạy và test |
 | R5 — PROPOSED | Mobile QA: touch, hiệu năng, Android/iOS | Kiểm thử thiết bị thật, pin, ổn định; QA trình duyệt mobile không đồng nghĩa đã có ứng dụng điện thoại |
