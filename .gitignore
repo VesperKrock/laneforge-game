@@ -1,5 +1,6 @@
 # Internal collaboration material
 /prompts/
+/src/assets/backgrounds/readme.md
 
 # Local environment, credentials, private keys
 .env

@@ -69,6 +69,7 @@ const publicAssets = [
   { path: 'src/assets/cards/card-062-khang-phep-dien-phu-kien.png', stem: 'card-062-khang-phep-dien-phu-kien', bytes: 440945, width: 448, height: 448, sha256: 'aeca63277df6c02f85bab5b0920b1db89e42fec3fbe4f6f9a7560330e0a8879d' },
   { path: 'src/assets/cards/card-063-khang-phep-anh-sang-phu-kien.png', stem: 'card-063-khang-phep-anh-sang-phu-kien', bytes: 448057, width: 448, height: 448, sha256: '7488ea73e3a9fa8f988be67ba5b89d5e4eb8d6e49dde0f73edfad058f3ac3c77' },
   { path: 'src/assets/cards/card-064-khang-phep-bong-toi-phu-kien.png', stem: 'card-064-khang-phep-bong-toi-phu-kien', bytes: 493463, width: 448, height: 448, sha256: '9d5f6ba25b5ca36523600ee89a2f5fffa03f1c4484abe166fe9baa209a166fb1' },
+  { path: 'src/assets/backgrounds/laneforge-fantasy.webp', stem: 'laneforge-fantasy', format: 'webp', bytes: 24718, width: 1672, height: 941, sha256: '36f48b83fc59db9227e246e8a11485080651fec40e36bf9311866002cefbe30c' },
 ];
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 process.chdir(root);
@@ -122,15 +123,18 @@ for (const file of publicFiles) {
   if (!lstatSync(file).isFile() || lstatSync(file).isSymbolicLink()) { fail(file, 'Not a regular source file'); continue; }
   inspect(file, readFileSync(file, 'utf8'));
 }
-// Binary PNGs are validated as bytes, not decoded as UTF-8 or exempted from checks.
+// Approved binary assets are validated as bytes.
 function inspectAsset(file, bytes, expected) {
-  if (bytes.length !== expected.bytes || bytes.length < 24
-    || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a'
-    || bytes.subarray(12, 16).toString('ascii') !== 'IHDR'
-    || bytes.readUInt32BE(16) !== expected.width || bytes.readUInt32BE(20) !== expected.height) {
-    fail(file, 'Approved PNG signature, dimensions or byte count mismatch');
-  }
-  if (createHash('sha256').update(bytes).digest('hex') !== expected.sha256) fail(file, 'Approved PNG SHA-256 mismatch');
+  const webp = expected.format === 'webp';
+  const validFormat = webp
+    ? bytes.length >= 30 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.readUInt32LE(4) === bytes.length - 8
+      && bytes.toString('ascii', 8, 16) === 'WEBPVP8X' && bytes.readUInt32LE(16) === 10
+      && bytes.readUIntLE(24, 3) + 1 === expected.width && bytes.readUIntLE(27, 3) + 1 === expected.height
+    : bytes.length >= 24 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
+      && bytes.toString('ascii', 12, 16) === 'IHDR'
+      && bytes.readUInt32BE(16) === expected.width && bytes.readUInt32BE(20) === expected.height;
+  if (!validFormat || bytes.length !== expected.bytes) fail(file, 'Approved image signature, dimensions or byte count mismatch');
+  if (createHash('sha256').update(bytes).digest('hex') !== expected.sha256) fail(file, 'Approved image SHA-256 mismatch');
 }
 for (const asset of publicAssets) {
   if (!existsSync(asset.path)) { fail(asset.path, 'Missing allowlisted asset'); continue; }
@@ -186,7 +190,7 @@ function walk(directory) {
     if (info.isDirectory()) walk(absolute);
     else {
       artifacts.push(file);
-      const asset = publicAssets.find(candidate => new RegExp('^dist/assets/' + candidate.stem + '-[A-Za-z0-9_-]+\\.png$').test(file));
+      const asset = publicAssets.find(candidate => new RegExp('^dist/assets/' + candidate.stem + '-[A-Za-z0-9_-]+\\.' + (candidate.format ?? 'png') + '$').test(file));
       if (asset) {
         inspectAsset(file, readFileSync(absolute), asset);
         artifactAssetCounts.set(asset.path, artifactAssetCounts.get(asset.path) + 1);
@@ -203,7 +207,7 @@ if (!existsSync('dist/index.html')) fail('dist/index.html', 'Build before runnin
 else {
   walk('dist');
   for (const asset of publicAssets) {
-    if (artifactAssetCounts.get(asset.path) !== 1) fail(asset.path, 'Expected exactly one unchanged PNG in build artifacts');
+    if (artifactAssetCounts.get(asset.path) !== 1) fail(asset.path, 'Expected exactly one unchanged approved image in build artifacts');
   }
   const html = readFileSync('dist/index.html', 'utf8');
   const assets = [...html.matchAll(/(?:src|href)="(\/laneforge-game\/assets\/[^"?#]+)"/g)].map(match => match[1]);

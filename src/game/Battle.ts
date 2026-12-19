@@ -500,6 +500,9 @@ export class Battle {
   botChoice: { slot: number; reason: string; at: number } | undefined;
   private nextId = 0;
   #elementSpawns = { friendly: 0, enemy: 0 };
+  // Rendering can look up the slot without adding cosmetic fields to combat snapshots.
+  #summonSlots = new WeakMap<Unit, number>();
+  getSummonSlot(unit: Unit): number | undefined { return this.#summonSlots.get(unit); }
   private botDecisionIn: number = TEMP_R1C.botDecisionSeconds;
   #cardEffects: Readonly<{ round: number; time: number; events: readonly CardEffect[] }> =
     Object.freeze({ round: 0, time: 0, events: NO_CARD_EFFECTS });
@@ -617,25 +620,29 @@ export class Battle {
     let beforeElement: Map<Unit, number> | undefined;
     let bodyDamageByTarget: Map<Unit, number> | undefined;
     let beforeShockwave: Map<Unit, number> | undefined;
+    const addElementalHits = (unit: Unit, target: Unit, cards: readonly CardEntry[]) => {
+      for (const card of cards) {
+        if (card.kind !== 'enchant') continue;
+        const { element } = card.definition;
+        const raw = ELEMENT_RULES[element].damage;
+        const { amount, chanceReduction } = mitigateElement(target, { element, amount: raw });
+        damageByTarget.set(target, damageByTarget.get(target)! + amount);
+        elementalHits.push({ unit, target, element, amount, chanceReduction, preventedDamage: centiHp(raw - amount) });
+        (beforeElement ??= new Map()).set(target, target.hp + (target.shieldHp ?? 0));
+      }
+    };
     for (const { unit, target, primaryDamage, splash, splashDamage, cards } of attacks) {
       if (target) {
         damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + primaryDamage);
         if (cards.some(card => card.kind === 'lifesteal')) {
           (bodyDamageByTarget ??= new Map()).set(target, target.hp);
         }
-        for (const card of cards) {
-          if (card.kind !== 'enchant') continue;
-          const { element } = card.definition;
-          const raw = ELEMENT_RULES[element].damage;
-          const { amount, chanceReduction } = mitigateElement(target, { element, amount: raw });
-          damageByTarget.set(target, damageByTarget.get(target)! + amount);
-          elementalHits.push({ unit, target, element, amount, chanceReduction, preventedDamage: centiHp(raw - amount) });
-          (beforeElement ??= new Map()).set(target, target.hp + (target.shieldHp ?? 0));
-        }
+        if (primaryDamage > 0) addElementalHits(unit, target, cards);
       } else if (unit.side === 'friendly') this.enemyHp = Math.max(0, this.enemyHp - primaryDamage);
       else this.playerHp = Math.max(0, this.playerHp - primaryDamage);
       for (const other of splash) {
         damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + splashDamage);
+        if (splashDamage > 0 && behaviorOf(unit).kind === 'splash') addElementalHits(unit, other, cards);
         if (splashDamage > 0 && cards.some(card => card.kind === 'shockwave')) {
           (beforeShockwave ??= new Map()).set(other, other.hp + (other.shieldHp ?? 0));
         }
@@ -923,7 +930,7 @@ export class Battle {
     const custom = this.getSideCustomProfile(side, slot);
     const profile = custom ?? TEMP_R1D_UNITS[kind];
     const cards = profileCards(custom);
-    this.units.push({
+    const unit: Unit = {
       id: this.nextId++, side, kind: custom ? 'sword' : kind,
       // Spawn inside base attack range so reinforcements cannot appear behind an attacker.
       x: this.spawnX(side),
@@ -938,6 +945,8 @@ export class Battle {
       ...(cards.some(card => 'element' in card && !('damageReduction' in card) && ELEMENT_RULES[card.element].chance > 0)
         ? { elementSeed: ((0x85a308d3 + Math.imul(this.#elementSpawns[side]++, 0x9e3779b9)) ^ Math.imul(slot, 0x9e3779b9)) >>> 0 || 1 }
         : {}),
-    });
+    };
+    this.#summonSlots.set(unit, slot);
+    this.units.push(unit);
   }
 }

@@ -37,7 +37,7 @@ export const TEMP_R3F = Object.freeze({
   armor: Object.freeze({ damageReduction: 25, chanceReduction: 50, extraCost: 6, extraCooldown: .2 }),
   accessory: Object.freeze({ damageReduction: 15, chanceReduction: 35, extraCost: 5, extraCooldown: .2 }),
   enchant: Object.freeze({ extraCost: 10, extraCooldown: .3,
-    weapons: Object.freeze(['mace', 'club', 'arming_sword']) }),
+    weapons: Object.freeze(ACTIVE_WEAPONS.map(weapon => weapon.id)) }),
 });
 // TEMP_R3G: damage, timers and semantics are trial hypotheses, separate from the Excel wording.
 export const TEMP_R3G = Object.freeze({
@@ -74,10 +74,10 @@ function enchantCard<const I extends string>(id: I, sourceStt: number, element: 
     kind: 'enchant',
     definition: Object.freeze({ id, sourceStt, name: `Yểm phép (${ELEMENT_LABEL[element]})`,
       sourceRank: 'Siêu hiếm', sourceType: 'Vũ khí', sourceEffect, element, extraCost, extraCooldown }),
-    equipment: Object.freeze({ kind: 'weapon', ids: weapons, oneHandOnly: true }),
-    incompatible: 'Yểm phép cần Club, Mace hoặc Arming Sword.',
+    equipment: Object.freeze({ kind: 'weapon', ids: weapons, oneHandOnly: false }),
+    incompatible: 'Yểm phép cần vũ khí chính đang hoạt động.',
     draftRemoval: 'Đã bỏ Yểm phép khỏi nháp vì vũ khí không tương thích.',
-    description: `${elementTrial(element)} · Đòn lên lính địch thêm ${ELEMENT_RULES[element].damage} sát thương phép ${ELEMENT_LABEL[element]}. ${ELEMENT_STATUS_DESCRIPTION[element]}`,
+    description: `${elementTrial(element)} · Mỗi đòn lên lính địch thêm ${ELEMENT_RULES[element].damage} sát thương phép ${ELEMENT_LABEL[element]}, kể cả mục tiêu dính đòn lan vốn có của Búa Chiến. ${ELEMENT_STATUS_DESCRIPTION[element]}`,
   } as const);
 }
 
@@ -171,6 +171,7 @@ export function supportsCard(card: SupportCardEntry, weapon: WeaponDefinition | 
   if (requirement.kind === 'armor') return TEMP_R2D_ARMORS.some(item => item.id === armor);
   if (requirement.kind === 'accessory') return TEMP_R2D_ACCESSORIES.some(item => item.id === accessory);
   if (requirement.kind !== 'weapon') return false;
+  if (card.kind === 'enchant') return weapon !== undefined && card.equipment.ids.includes(weapon.id);
   return weapon !== undefined && weapon.behavior.kind === 'single_target'
     && (!requirement.oneHandOnly || weapon.gripClass === 'one_hand') && requirement.ids.includes(weapon.id);
 }

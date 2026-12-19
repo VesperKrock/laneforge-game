@@ -1,16 +1,20 @@
 import Phaser from 'phaser';
 import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig, previewAttackFrame, visualPose } from './WeaponVisual';
 import type { CompiledUnitProfile } from './UnitBuild';
+import type { AppearanceId } from './Appearance';
 
 export class WorkshopScene extends Phaser.Scene {
   private rig?: WeaponRig;
   private fallback?: Phaser.GameObjects.Text;
   private current?: CompiledUnitProfile;
+  private appearance?: AppearanceId;
   private attackStarted: number | null = null;
   private facing: 'left' | 'right' = 'right';
   private still = false;
   constructor() { super('workshop-preview'); }
-  setProfile(profile: CompiledUnitProfile): void { this.current = profile; this.attackStarted = null; }
+  setProfile(profile: CompiledUnitProfile, appearance = profile.appearanceId): void {
+    this.current = profile; this.appearance = appearance; this.attackStarted = null;
+  }
   attack(): void { if (this.current && hasWeaponVisual(this.current.weaponId)) this.attackStarted = this.time.now; }
   flip(): void { this.facing = this.facing === 'right' ? 'left' : 'right'; }
   setStill(still: boolean): void { this.still = still; }
@@ -27,7 +31,8 @@ export class WorkshopScene extends Phaser.Scene {
   }
   update(time: number): void {
     if (!this.rig || !this.fallback || !this.current || document.hidden) return;
-    const { weaponId, gripMode, shieldHp, appearanceId, build } = this.current;
+    const { weaponId, gripMode, shieldHp, build } = this.current;
+    const appearanceId = this.appearance ?? this.current.appearanceId;
     const mapped = hasWeaponVisual(weaponId);
     this.rig.root.setVisible(mapped); this.fallback.setVisible(!mapped);
     const canvas = this.game.canvas;

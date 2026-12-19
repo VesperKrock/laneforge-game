@@ -2,7 +2,7 @@
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="LaneForge: bản thử chiến trường một lane, triệu hồi đơn vị bằng Vàng và Cooldown." />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%23dbbc80'/%3E%3Cpath d='M9 7h4v15h10v4H9z' fill='%23182019'/%3E%3C/svg%3E" />
@@ -25,21 +25,23 @@
         <button id="tab-battle" type="button" role="tab" aria-selected="false" aria-controls="view-battle" tabindex="-1">Chiến đấu</button>
       </nav>
       <div id="view-prepare" class="game-view">
+      <h1 id="prepare-heading" class="player-only page-heading" tabindex="-1">Chuẩn bị ra trận</h1>
       <section class="intro" aria-labelledby="title">
-        <div>
+        <div class="dev-only">
           <p class="eyebrow dev-only">CHIẾN THUẬT MỘT CHIẾN TUYẾN</p>
-          <h1 id="title" tabindex="-1"><span class="player-only">Ra trận</span><span class="dev-only">Giữ tuyến. Tiến lên.</span></h1>
+          <h1 id="title" tabindex="-1">Giữ tuyến. Tiến lên.</h1>
           <p class="lede dev-only">Triệu hồi đúng lúc. Đơn vị tự tiến và chiến đấu để phá căn cứ đối phương.</p>
         </div>
         <div class="match-controls">
-          <label for="battle-mode"><span class="player-only">Chọn trận</span><span class="dev-only">Chế độ</span></label>
-          <select id="battle-mode" aria-describedby="play-match-note"></select>
-          <p id="play-match-note" class="player-only"></p>
-          <ul id="play-stage-list" class="player-only" aria-label="Tiến trình PvE" hidden></ul>
+          <h2 class="player-only">Chọn trận</h2>
+          <label for="battle-mode" class="dev-only">Chế độ</label>
+          <select id="battle-mode" class="dev-only"></select>
+          <ul id="play-stage-list" class="player-only" aria-label="Chọn trận"></ul>
+          <p id="play-match-note" class="player-only" role="status"></p>
           <p id="mode-description" class="dev-only"></p>
           <p id="mode-loadout" class="dev-only">Solo dùng cùng năm slot đã áp dụng cho hai phe.</p>
           <ul id="pve-progress" class="dev-only" aria-label="Tiến trình PvE"></ul>
-          <button id="start" class="start-button" type="button">Bắt đầu</button>
+          <button id="start" class="start-button dev-only" type="button">Bắt đầu</button>
         </div>
       </section>
 
@@ -48,53 +50,57 @@
           <div>
             <p class="eyebrow dev-only">CHỌN QUÂN TRƯỚC TRẬN</p>
             <h2 id="armory-title"><span class="player-only">Đội hình ra trận</span><span class="dev-only">Mang năm loại từ kho sáu quân</span></h2>
-            <p id="play-roster-help" class="player-only roster-help">Bỏ chọn một quân để đổi đội hình.</p>
+            <p class="player-only roster-help">Chọn một nhân vật để đổi ngoại hình của vị trí đó.</p>
           </div>
           <p id="play-roster-count" class="player-only" role="status"></p>
-          <button id="setup" class="setup-button" type="button" disabled>Về chuẩn bị</button>
+          <button id="setup" class="setup-button dev-only" type="button" disabled>Về chuẩn bị</button>
         </div>
-        <div id="armory-choices" class="armory-choices" role="group" aria-label="Chọn năm loại quân khác nhau"></div>
+        <div id="preset-home" class="dev-only"><div id="armory-choices" class="armory-choices" role="group" aria-label="Chọn năm loại quân khác nhau"></div></div>
+        <div id="prepare-characters" class="player-only character-lineup" role="group" aria-label="Ngoại hình năm vị trí"></div>
         <p id="selection-count" class="dev-only" role="status">Đã chọn 5/5</p>
-        <div class="roster-actions player-only">
-          <p id="team-overview"></p>
-          <button id="go-workshop" class="setup-button" type="button">Mở Xưởng</button>
-        </div>
+        <p id="appearance-status" class="player-only roster-help" role="status"></p>
       </section>
+      <div class="roster-actions player-only"><button id="go-workshop" class="start-button" type="button">Mở Xưởng <span aria-hidden="true">→</span></button></div>
       </div>
       <div id="view-workshop" class="game-view" inert>
-        <h2 id="workshop-heading" class="player-only" tabindex="-1">Xưởng lắp ráp</h2>
+        <h1 id="workshop-heading" class="player-only page-heading" tabindex="-1">Xưởng lắp ráp</h1>
         <details id="workshop" class="workshop">
           <summary>Xưởng lắp ráp · năm Unit độc lập</summary>
-          <p class="workshop-help player-only">Chọn một slot, trang bị cho quân rồi bấm Áp dụng build. Các thẻ đang được chơi thử và có thể cần cân bằng thêm.</p>
           <p class="workshop-help dev-only">Tùy chọn: lắp từ một đến năm Unit, trộn Preset/Custom, được trùng vũ khí hoặc bản thiết kế. 23 vũ khí cận chiến theo năm nhóm, 20 món còn lại chỉ có trong danh mục thiết kế. Preset và Custom dùng sprite trong trận. Bardiche chưa có sprite, mang dấu ◇.</p>
+            <div class="workshop-roster">
+              <div id="slot-summaries" class="slot-summaries" role="group" aria-label="Sửa bản thiết kế của năm vị trí"></div>
+            </div>
           <fieldset id="workshop-controls">
-            <legend>Năm slot dùng trong trận</legend>
-            <div id="slot-summaries" class="slot-summaries" role="group" aria-label="Năm bản thiết kế đã áp dụng"></div>
-            <div class="editor-bar"><h3 id="editor-title">Sửa slot 1 · Bộ Binh demo</h3><label>Chọn slot<select id="custom-slot"><option value="0">Slot 1</option><option value="1">Slot 2</option><option value="2">Slot 3</option><option value="3">Slot 4</option><option value="4">Slot 5</option></select></label></div>
+            <legend class="dev-only">Build của vị trí đang chọn</legend>
+            <div class="editor-bar">
+              <h2 id="editor-title"></h2>
+              <label class="dev-only">Chọn slot<select id="custom-slot"><option value="0">Slot 1</option><option value="1">Slot 2</option><option value="2">Slot 3</option><option value="3">Slot 4</option><option value="4">Slot 5</option></select></label>
+              <button id="open-presets" class="setup-button player-only" type="button" aria-haspopup="dialog">Đổi đội hình preset</button>
+            </div>
             <div class="visual-workshop">
               <section class="warrior-preview" aria-label="Chiến binh đang lắp ráp">
-                <p class="eyebrow">RÈN NÊN CHIẾN BINH</p>
-                <div class="appearance-heading"><label for="custom-appearance">Chọn nhân vật</label><select id="custom-appearance" aria-describedby="appearance-note"></select></div>
-                <div id="appearance-choices" role="group" aria-label="Năm ngoại hình nhân vật"></div>
-                <p id="appearance-note" class="placeholder-note">Ngoại hình và trang bị của bản nháp.</p>
+                <div class="appearance-heading dev-only"><label for="custom-appearance">Chọn nhân vật</label><select id="custom-appearance" aria-describedby="appearance-note"></select></div>
+                <div id="appearance-choices" class="dev-only" role="group" aria-label="Năm ngoại hình nhân vật"></div>
+                <p id="appearance-note" class="placeholder-note dev-only">Ngoại hình và trang bị của bản nháp.</p>
+                <button id="workshop-skin" class="setup-button player-only" type="button" aria-haspopup="dialog">Đổi ngoại hình</button>
                 <div id="workshop-preview" role="img" aria-label="Xem trước toàn thân với trang bị bản nháp"></div>
                 <p id="visual-caption" class="visual-caption"></p>
                 <div class="preview-actions"><button id="try-attack" class="setup-button" type="button">Thử đòn đánh ↗</button><button id="flip-preview" class="setup-button" type="button">↔ Đảo hướng</button><label><input id="still-preview" type="checkbox"> Đứng yên</label></div>
-                <div class="workshop-fields">
-                  <div class="equipment-position"><button type="button" data-equipment="weapon" aria-expanded="false" aria-controls="equipment-panel">Vũ khí chính <span>＋</span></button><label><span class="sr-only">Chọn vũ khí chính</span><select id="custom-weapon"></select></label></div>
-                  <div class="equipment-position"><button type="button" data-equipment="offhand" aria-expanded="false" aria-controls="equipment-panel">Tay phụ <span>＋</span></button><label><span class="sr-only">Chọn tay phụ</span><select id="custom-offhand" aria-describedby="grip-note"><option value="empty">Trống</option><option value="shield">Khiên mẫu · 30 HP · +10 Vàng</option></select></label></div>
-                  <div class="equipment-position"><button type="button" data-equipment="armor" aria-expanded="false" aria-controls="equipment-panel">Giáp <span>＋</span></button><label><span class="sr-only">Chọn giáp</span><select id="custom-armor"><option value="">Không giáp</option></select></label></div>
-                  <div class="equipment-position"><button type="button" data-equipment="accessory" aria-expanded="false" aria-controls="equipment-panel">Phụ kiện <span>＋</span></button><label><span class="sr-only">Chọn phụ kiện</span><select id="custom-accessory"><option value="">Không phụ kiện</option></select></label></div>
-                </div>
-                <p id="equipment-summary" class="placeholder-note"></p>
               </section>
               <section class="equipment-editor" aria-label="Lựa chọn trang bị và xác nhận">
-                <div id="equipment-panel" hidden><div class="panel-title"><h3 id="equipment-title" tabindex="-1">Vũ khí chính</h3><button id="close-equipment" type="button" class="setup-button" aria-label="Đóng danh sách trang bị">×</button></div><div id="equipment-choices"></div></div>
-                <h3>Thông số bản nháp</h3><dl id="visual-stats"></dl>
+                <h3>Trang bị</h3>
+                <div class="workshop-fields">
+                  <div class="equipment-position"><button type="button" data-equipment="weapon" aria-haspopup="dialog">Vũ khí chính</button><label class="dev-only"><span class="sr-only">Chọn vũ khí chính</span><select id="custom-weapon"></select></label></div>
+                  <div class="equipment-position"><button type="button" data-equipment="offhand" aria-haspopup="dialog">Tay phụ</button><label class="dev-only"><span class="sr-only">Chọn tay phụ</span><select id="custom-offhand" aria-describedby="grip-note"><option value="empty">Trống</option><option value="shield">Khiên mẫu · 30 HP · +10 Vàng</option></select></label></div>
+                  <div class="equipment-position"><button type="button" data-equipment="armor" aria-haspopup="dialog">Giáp</button><label class="dev-only"><span class="sr-only">Chọn giáp</span><select id="custom-armor"><option value="">Không giáp</option></select></label></div>
+                  <div class="equipment-position"><button type="button" data-equipment="accessory" aria-haspopup="dialog">Phụ kiện</button><label class="dev-only"><span class="sr-only">Chọn phụ kiện</span><select id="custom-accessory"><option value="">Không phụ kiện</option></select></label></div>
+                </div>
+                <h3>Thông số build tùy chỉnh</h3><dl id="visual-stats"></dl>
                 <p id="visual-behavior"></p><p id="grip-note"></p>
-                <div class="support-card-control">
-                  <div class="card-picker-heading"><label for="custom-support-card">Thẻ hỗ trợ</label><button id="open-card-library" class="setup-button" type="button" aria-haspopup="dialog">Thư viện thẻ</button></div>
-                  <select id="custom-support-card" aria-describedby="card-summary card-sockets" disabled><option value="">Không thẻ</option></select>
+                <p id="equipment-summary" class="placeholder-note dev-only"></p>
+                <div class="support-card-control dev-only">
+                  <div class="card-picker-heading"><h3>Thẻ hỗ trợ</h3><button id="open-card-library" class="setup-button" type="button" aria-haspopup="dialog">Thư viện thẻ</button></div>
+                  <select id="custom-support-card" class="dev-only" aria-label="Thẻ hỗ trợ" aria-describedby="card-summary card-sockets" disabled><option value="">Không thẻ</option></select>
                 </div>
                 <ul id="card-sockets" aria-label="Ô thẻ theo trang bị" hidden></ul>
                 <div id="card-summary" class="card-summary" role="status">
@@ -104,23 +110,45 @@
                   <p id="support-card-price" class="dev-only"></p>
                   <p id="build-gold-warning" hidden></p>
                 </div>
-                <p id="draft-status" role="status"></p>
-                <div class="workshop-actions"><button id="apply-custom" class="setup-button" type="button">Áp dụng build</button><button id="clear-custom" class="setup-button" type="button">Trả slot này về preset</button></div>
-                <p class="workshop-help">Đổi slot bỏ nháp chưa áp dụng. Bắt đầu không tự áp dụng nháp.</p>
+                <div id="dev-build-actions"></div>
+              </section>
+              <section id="inline-inventory" class="player-only" aria-labelledby="inventory-heading">
+                <h2 id="inventory-heading">Kho trang bị</h2>
+                <div class="inventory-categories" role="group" aria-label="Danh mục trang bị">
+                  <button type="button" data-inventory="weapon" aria-pressed="true">Vũ khí</button>
+                  <button type="button" data-inventory="offhand" aria-pressed="false">Tay phụ</button>
+                  <button type="button" data-inventory="armor" aria-pressed="false">Giáp</button>
+                  <button type="button" data-inventory="accessory" aria-pressed="false">Phụ kiện</button>
+                  <button type="button" data-inventory="cards" aria-pressed="false">Thẻ hỗ trợ</button>
+                </div>
+                <div id="inventory-scroll" tabindex="0" role="region" aria-label="Danh sách trang bị">
+                  <div id="inline-equipment"></div>
+                  <div id="inline-cards" hidden></div>
+                </div>
               </section>
             </div>
           </fieldset>
+          <div class="workshop-footer">
+            <div id="build-actions">
+              <p id="draft-status" role="status"></p>
+              <div class="workshop-actions"><button id="apply-custom" class="setup-button" type="button">Áp dụng build</button><button id="reset-draft" class="setup-button player-only" type="button" hidden>Hoàn tác nháp</button><button id="clear-custom" class="setup-button" type="button">Trả về preset</button></div>
+            </div>
+            <button id="go-battle" class="start-button player-only" type="button">Ra trận <span aria-hidden="true">→</span></button>
+          </div>
           <p id="custom-stats" class="custom-stats dev-only" aria-live="polite"></p>
           <p id="custom-behavior" class="custom-stats dev-only" aria-live="polite"></p>
           <p class="workshop-help dev-only">TEMP_R2A / TEMP_R2B / TEMP_R2D / TEMP_R2BAL1: số liệu thử nghiệm đang chờ đánh giá cân bằng. Giáp và phụ kiện cộng chỉ số; Whetstone cộng damage gốc trước bonus hai tay, +0.2s CD triệu hồi (không đổi nhịp đánh). Phần đòn vượt Khiên đi thẳng vào thân. Khiên vỡ trong trận sẽ mất hẳn và quân di chuyển nhanh hơn. Thương tự lùi. Búa chiến có AOE. Club, Mace và Morning Star có thể gắn thẻ Chấn động.</p>
           <p id="custom-status" class="dev-only" role="status">0/5 Custom · Player/Bot dùng cùng năm bản thiết kế.</p>
-          <p class="workshop-help">Chơi lại giữ nguyên cả năm build. Về chuẩn bị để sửa. Chưa lưu đội hình: tải lại trang sẽ trở về preset mặc định.</p>
+          <p class="workshop-help dev-only">Chơi lại giữ nguyên cả năm build. Chưa lưu đội hình qua lần tải lại trang.</p>
         </details>
       </div>
 
       <div id="view-battle" class="game-view" inert>
+      <h1 id="play-battle-heading" class="player-only page-heading" tabindex="-1">Chiến đấu</h1>
       <div id="battle-preview" class="player-only">
-        <span>Chưa bắt đầu trận.</span><button id="go-prepare" class="setup-button" type="button">Chọn trận</button>
+        <div id="battle-mode-picture" class="mode-picture"></div>
+        <div><h2 id="battle-mode-title"></h2><p id="battle-readiness"></p></div>
+        <div class="battle-preview-actions"><button id="go-prepare" class="setup-button" type="button">Chọn trận</button><button id="play-start" class="start-button" type="button" aria-describedby="battle-readiness">Bắt đầu trận</button></div>
       </div>
       <section class="deployment bot-deployment dev-only" aria-labelledby="bot-title">
         <div class="deployment-heading"><div><p class="eyebrow">BOT · TỰ ĐIỀU KHIỂN</p><h2 id="bot-title">Đối thủ cùng luật triệu hồi</h2></div><div class="gold-readout"><span>VÀNG BOT</span><strong id="bot-gold">100</strong><small>+5 / giây · tối đa 125</small></div></div>
@@ -164,6 +192,44 @@
 
       <footer class="dev-only"><p><span class="temporary-label">TẠM THỜI / CHƯA CÂN BẰNG</span> Mỗi bên có năm slot, Vàng riêng và CD từng slot. Cận chiến được chồng vị trí; Giáo vừa lùi vừa đánh khi địch áp sát, ưu tiên hỗ trợ sau cận chiến. Búa Chiến đánh 26 sát thương chính và lan 10 lên mọi địch khác trong bán kính 40 quanh mục tiêu. Ẩn tab tạm dừng trận local. TK = Trường Kiếm · RI = Rìu · KH = Khiên · GD = Kiếm Giác Đấu · GI = Giáo · BC = Búa Chiến.</p><span class="footer-wordmark" aria-hidden="true">FORGE YOUR LINE.</span></footer>
     </main>
+    <dialog id="skin-picker" class="game-dialog" aria-labelledby="skin-title">
+      <header><h2 id="skin-title" tabindex="-1">Đổi ngoại hình</h2><button class="setup-button" type="button" data-close>Đóng</button></header>
+      <div class="dialog-scroll">
+        <p>5 hiện có · Ngoại hình chỉ thay đổi diện mạo.</p>
+        <div id="skin-choices" class="skin-choices"></div>
+        <p id="skin-swap-note" role="status"></p>
+        <button id="confirm-skin" class="start-button" type="button" hidden>Đổi chỗ ngoại hình</button>
+      </div>
+    </dialog>
+    <dialog id="preset-picker" class="game-dialog" aria-labelledby="preset-title">
+      <header><h2 id="preset-title" tabindex="-1">Đội hình preset</h2><button class="setup-button" type="button" data-close>Đóng</button></header>
+      <div class="dialog-scroll">
+        <p>Chọn 5 trong 6 loại quân. Custom giữ nguyên theo vị trí.</p>
+        <div id="preset-mount"></div>
+        <p id="preset-count" role="status"></p>
+      </div>
+    </dialog>
+    <dialog id="equipment-panel" class="game-dialog" aria-labelledby="equipment-title">
+      <header><h2 id="equipment-title" tabindex="-1">Vũ khí chính</h2><button id="close-equipment" type="button" class="setup-button" data-close>Đóng</button></header>
+      <div class="dialog-scroll">
+        <div id="equipment-content">
+        <label id="weapon-search-label">Tìm vũ khí<input id="weapon-search" type="search" placeholder="Tên hoặc nhóm vũ khí"></label>
+        <div id="equipment-choices"></div>
+        <p id="equipment-empty" hidden>Không tìm thấy vũ khí.</p>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="draft-confirm" class="game-dialog" aria-labelledby="draft-confirm-title">
+      <header><h2 id="draft-confirm-title" tabindex="-1">Build chưa áp dụng</h2></header>
+      <div class="dialog-scroll">
+        <p id="pending-slots"></p>
+        <div class="workshop-actions">
+          <button id="apply-pending" class="start-button" type="button">Áp dụng</button>
+          <button id="keep-editing" class="setup-button" type="button">Tiếp tục sửa</button>
+          <button id="use-applied" class="setup-button" type="button">Dùng build đã áp dụng</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="settings" aria-labelledby="settings-title">
       <header><h2 id="settings-title">Cài đặt</h2><button id="close-settings" class="setup-button" type="button" autofocus>Đóng</button></header>
       <fieldset>
@@ -182,12 +248,13 @@
           <div class="card-library-tools">
             <label>Tìm thẻ<input id="card-library-search" type="search" placeholder="Tên hoặc STT"></label>
             <label>Trang bị<select id="card-library-category"><option value="">Tất cả</option><option value="weapon">Vũ khí</option><option value="armor">Giáp</option><option value="accessory">Phụ kiện</option></select></label>
+            <label class="compatible-filter"><input id="compatible-cards" type="checkbox"> Chỉ thẻ phù hợp</label>
           </div>
           <p id="card-library-empty" role="status" hidden>Không tìm thấy thẻ phù hợp.</p>
           <ul id="card-library-list" aria-label="Các thẻ thử nghiệm"></ul>
         </div>
         <section id="card-library-detail" aria-labelledby="card-detail-title" hidden>
-          <button id="card-library-back" class="setup-button" type="button">← Danh sách thẻ</button>
+          <button id="card-library-back" class="setup-button dev-only" type="button">← Danh sách thẻ</button>
           <div class="card-detail-layout">
             <figure id="card-detail-art"></figure>
             <div class="card-detail-copy">
@@ -202,6 +269,7 @@
                 <div><dt>CD triệu hồi thêm</dt><dd id="card-detail-cd"></dd></div>
               </dl>
               <p id="card-detail-draft"></p>
+              <button id="card-detail-action" class="start-button" type="button">Gắn thẻ</button>
               <p class="card-detail-note player-only">Thông số thẻ đang được chơi thử.</p>
               <p class="card-detail-note dev-only">BALANCE_HOLD · Sốc nhiệt chỉ bật trong fixture kiểm thử.</p>
             </div>

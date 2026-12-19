@@ -82,7 +82,7 @@ export class BattleScene extends Phaser.Scene {
   private viewport = { left: 0, top: 0, zoom: 1 };
   private view: 'follow' | 'friendly' | 'enemy' | 'overview' = 'follow';
 
-  constructor(battle: Battle, onUpdate: () => void) {
+  constructor(battle: Battle, onUpdate: () => void, private readonly appearanceFor: (unit: Unit) => AppearanceId | undefined) {
     super('battle');
     this.battle = battle;
     this.onUpdate = onUpdate;
@@ -167,7 +167,9 @@ export class BattleScene extends Phaser.Scene {
       const status = elementalTint(unit, this.battle.elapsed);
       g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
       if (visualIds.has(unit.id)) {
-        const { weaponId, gripMode, appearanceId } = unit.profile ?? PRESET_VISUALS[unit.kind];
+        const visual = unit.profile ?? PRESET_VISUALS[unit.kind];
+        const { weaponId, gripMode } = visual;
+        const appearanceId = this.appearanceFor(unit) ?? visual.appearanceId;
         const windup = unit.profile?.windup ?? (unit.kind === 'axe' || unit.kind === 'hammer' ? TEMP_R1D.firstHit[unit.kind] : 0);
         // A preset shield is decorative. The HUD reads only actual barrier HP.
         const showShield = unit.profile ? (unit.shieldHp ?? 0) > 0 : unit.kind === 'shield';

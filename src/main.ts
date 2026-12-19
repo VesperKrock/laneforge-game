@@ -1,10 +1,11 @@
 import Phaser from 'phaser';
 import { Battle, BATTLE_MODES, DEMO, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
-import type { Side, UnitKind } from './game/Battle';
+import type { Side, Unit, UnitKind } from './game/Battle';
 import { BattleScene } from './game/BattleScene';
 import { WorkshopScene } from './game/WorkshopScene';
 import { WEAPON_VISUALS, hasWeaponVisual } from './game/WeaponVisual';
 import { APPEARANCES, DEFAULT_APPEARANCE, appearanceName } from './game/Appearance';
+import type { AppearanceId } from './game/Appearance';
 import { CHARACTER_VISUALS } from './game/CharacterVisual';
 import { ACTIVE_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, describeCombatBehavior } from './game/WeaponCatalog';
 import { CARD_POSITIONS, compileBuild, findSupportCard, HP_REGEN_INTERVAL, profileCards, socketLimit, socketsOf, supportsCard, SUPPORT_CARDS, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES } from './game/UnitBuild';
@@ -22,13 +23,15 @@ const tabIds = ['prepare', 'workshop', 'battle'] as const;
 type GameTab = typeof tabIds[number];
 const tabButtons = tabIds.map(id => element<HTMLButtonElement>('tab-' + id));
 const tabPanels = tabIds.map(id => element('view-' + id));
-const tabHeadings = ['title', 'workshop-heading', 'battle-heading'].map(id => element(id));
+const tabHeadings = ['prepare-heading', 'workshop-heading', 'play-battle-heading'].map(id => element(id));
 const workshop = element<HTMLDetailsElement>('workshop');
 const modeSelect = element<HTMLSelectElement>('battle-mode');
 const soloOption = new Option('Solo Mirror', 'solo');
 modeSelect.add(soloOption);
 let activeTab: GameTab = 'prepare';
 const tabScroll: Record<GameTab, number> = { prepare: 0, workshop: 0, battle: 0 };
+const isPlayer = () => document.body.dataset.uiMode === 'player';
+const fold = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
 
 function renderTabs(): void {
   const player = document.body.dataset.uiMode === 'player';
@@ -51,13 +54,13 @@ function renderTabs(): void {
   if (player && activeTab === 'workshop') workshop.open = true;
 }
 
-function showTab(tab: GameTab, focusHeading = true): void {
+function showTab(tab: GameTab, focusHeading = true, fromTop = false): void {
   const player = document.body.dataset.uiMode === 'player';
   if (player) tabScroll[activeTab] = window.scrollY;
   activeTab = tab;
   renderTabs();
   if (player) {
-    window.scrollTo({ top: tabScroll[tab], behavior: 'instant' });
+    window.scrollTo({ top: fromTop ? 0 : tabScroll[tab], behavior: 'instant' });
     if (focusHeading) tabHeadings[tabIds.indexOf(tab)].focus({ preventScroll: true });
   }
 }
@@ -75,7 +78,7 @@ tabButtons.forEach((button, index) => {
     tabButtons[target].focus({ preventScroll: true });
   });
 });
-element('go-workshop').addEventListener('click', () => showTab('workshop'));
+element('go-workshop').addEventListener('click', () => showTab('workshop', true, true));
 element('go-prepare').addEventListener('click', () => showTab('prepare'));
 
 function initSettings(): void {
@@ -94,7 +97,12 @@ function initSettings(): void {
       if (!choice.checked) return;
       if (document.body.dataset.uiMode === 'player') tabScroll[activeTab] = window.scrollY;
       document.body.dataset.uiMode = choice.value;
+      if (choice.value === 'player') for (const slot of drafts.keys()) retainedDrafts.add(slot);
       renderTabs();
+      mountWorkshopInventory();
+      previewBuild();
+      previousUi = '';
+      updateUi();
       if (choice.value === 'player') window.scrollTo({ top: tabScroll[activeTab], behavior: 'instant' });
       try { localStorage.setItem(key, choice.value); }
       catch { /* Retain the view for this page. */ }
@@ -134,35 +142,75 @@ let completedStages = readProgress();
 let clearedThisMatch = false;
 const playStageList = element('play-stage-list');
 const playMatchNote = element('play-match-note');
-const stageControls = stages.map((stage, index) => {
-  const label = element('pve-progress').appendChild(document.createElement('li'));
-  label.id = `pve-stage-${index + 1}`;
-  const [, name, difficulty] = BATTLE_MODES[stage].name.split(' · ');
-  const option = new Option(BATTLE_MODES[stage].name, stage);
-  modeSelect.add(option);
+const modeNames = { solo: 'Solo Mirror', raid: 'Ải 1 · Đột Kích', line: 'Ải 2 · Phòng Tuyến', command: 'Ải 3 · Chỉ Huy' } as const;
+const portraits = new Map<string, HTMLImageElement>();
+function thumbnail(source: string, crop: readonly number[], width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.setAttribute('aria-hidden', 'true');
+  let image = portraits.get(source);
+  if (!image) {
+    image = new Image();
+    image.src = source;
+    portraits.set(source, image);
+  }
+  const draw = () => {
+    const [x, y, w, h] = crop;
+    const scale = Math.min(width / w, height / h);
+    const context = canvas.getContext('2d')!;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(image, x, y, w, h, (width - w * scale) / 2, (height - h * scale) / 2, w * scale, h * scale);
+  };
+  if (image.complete && image.naturalWidth) draw();
+  else image.addEventListener('load', draw, { once: true });
+  return canvas;
+}
+function portrait(id: AppearanceId): HTMLCanvasElement {
+  const { source, frame: [w, h], idle: [frame], layout: [columns] } = CHARACTER_VISUALS[id];
+  return thumbnail(source, [frame % columns * w, Math.floor(frame / columns) * h, w, h], 64, 64);
+}
+function paintMode(picture: HTMLElement, stage: keyof typeof modeNames): void {
+  if (picture.dataset.mode === stage) return;
+  picture.dataset.mode = stage;
+  const cast: Record<typeof stage, AppearanceId[]> = {
+    solo: ['actor_1_1', 'actor_2_1'], raid: ['actor_2_4', 'actor_2_7'],
+    line: ['actor_2_1', 'actor_3_6'], command: ['actor_3_6', 'actor_1_1'],
+  };
+  picture.setAttribute('aria-hidden', 'true');
+  picture.replaceChildren(...cast[stage].map(portrait));
+}
+const stageControls = (['solo', ...stages] as const).map((stage, index) => {
+  const label = stage === 'solo' ? null : element('pve-progress').appendChild(document.createElement('li'));
+  if (label) label.id = `pve-stage-${index}`;
+  const option = stage === 'solo' ? soloOption : new Option(BATTLE_MODES[stage].name, stage);
+  if (stage !== 'solo') modeSelect.add(option);
   const button = document.createElement('button');
   button.type = 'button';
   button.dataset.stage = stage;
   const nameText = document.createElement('strong');
-  nameText.textContent = name;
+  nameText.textContent = modeNames[stage];
+  const picture = document.createElement('span');
+  picture.className = 'mode-picture';
+  paintMode(picture, stage);
   const badge = document.createElement('span');
   badge.className = 'stage-status';
   const caption = document.createElement('small');
-  button.append(nameText, badge, caption);
+  button.append(picture, nameText, badge, caption);
   playStageList.appendChild(document.createElement('li')).append(button);
   button.addEventListener('click', () => changeMatch(stage));
-  return { stage, option, label, button, badge, caption, difficulty };
+  return { stage, option, label, button, badge, caption };
 });
 function updateProgress(): void {
-  for (const [index, { option, label, button, badge, caption, difficulty }] of stageControls.entries()) {
-    const locked = index > completedStages;
-    const completed = index < completedStages;
+  for (const [index, { option, label, button, badge, caption }] of stageControls.entries()) {
+    const locked = index > completedStages + 1;
+    const completed = index > 0 && index <= completedStages;
     option.disabled = locked;
-    label.textContent = `Ải ${index + 1} · ${locked ? `Khóa — thắng Ải ${index} để mở`
+    if (label) label.textContent = `Ải ${index} · ${locked ? `Khóa — thắng Ải ${index - 1} để mở`
       : completed ? 'Đã hoàn thành' : 'Sẵn sàng'}`;
     button.dataset.stageState = locked ? 'locked' : completed ? 'completed' : 'ready';
     badge.textContent = locked ? 'Đang khóa' : completed ? 'Đã vượt' : 'Sẵn sàng';
-    caption.textContent = locked ? `Thắng ải ${index} để mở` : difficulty;
+    caption.textContent = locked ? `Thắng ải ${index - 1} để mở` : index === 0 ? 'Cùng đội hình' : BATTLE_MODES[option.value as typeof stages[number]].name.split(' · ').at(-1)!;
   }
 }
 updateProgress();
@@ -195,72 +243,137 @@ for (const appearance of APPEARANCES) {
   customAppearance.append(option);
   const button = document.createElement('button'); button.type = 'button'; button.className = 'appearance-choice';
   button.dataset.appearance = appearance.id; button.setAttribute('aria-pressed', 'false');
-  const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 64; canvas.setAttribute('aria-hidden', 'true');
-  const image = new Image(); image.onload = () => {
-    const context = canvas.getContext('2d')!; context.imageSmoothingEnabled = false;
-    const visual = CHARACTER_VISUALS[appearance.id], [w, h] = visual.frame, frame = visual.idle[0];
-    context.drawImage(image, frame % visual.layout[0] * w, Math.floor(frame / visual.layout[0]) * h, w, h, 0, 0, 64, 64);
-  }; image.src = CHARACTER_VISUALS[appearance.id].source;
-  const name = document.createElement('span'); name.textContent = appearance.name; button.append(canvas, name);
+  const name = document.createElement('span'); name.textContent = appearance.name; button.append(portrait(appearance.id), name);
   button.addEventListener('click', () => { customAppearance.value = appearance.id; customAppearance.dispatchEvent(new Event('change', { bubbles: true })); });
   element('appearance-choices').append(button);
 }
 const equipmentControls = { weapon: customWeapon, offhand: customOffhand, armor: customArmor, accessory: customAccessory };
-let selectedEquipment: keyof typeof equipmentControls | null = null;
+type EquipmentPosition = keyof typeof equipmentControls;
+const equipmentTitles = { weapon: 'Vũ khí chính', offhand: 'Tay phụ', armor: 'Giáp', accessory: 'Phụ kiện' };
+const equipmentDialog = element<HTMLDialogElement>('equipment-panel');
+const equipmentSearch = element<HTMLInputElement>('weapon-search');
+let selectedEquipment: EquipmentPosition = 'weapon';
+let inventoryCategory: EquipmentPosition | 'cards' = 'weapon';
 const equipmentButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-equipment]')];
+const inventoryButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-inventory]')];
+const inventoryScroll = element('inventory-scroll');
+function mountWorkshopInventory(): void {
+  const player = isPlayer();
+  (player ? element('inline-equipment') : equipmentDialog.querySelector('.dialog-scroll')!).append(element('equipment-content'));
+  (player ? element('inline-cards') : document.querySelector('#card-library .card-library-scroll')!)
+    .prepend(element('card-library-browse'));
+  element('card-library-browse').hidden = false;
+  (player ? element('go-battle').parentElement! : element('dev-build-actions')).prepend(element('build-actions'));
+  for (const button of equipmentButtons) {
+    if (player) {
+      button.removeAttribute('aria-haspopup');
+      button.setAttribute('aria-controls', 'inline-inventory');
+    } else {
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.removeAttribute('aria-controls');
+    }
+  }
+  if (player) selectInventory(inventoryCategory);
+}
+function selectInventory(category: typeof inventoryCategory): void {
+  inventoryCategory = category;
+  const cards = category === 'cards';
+  element('inline-cards').hidden = !cards;
+  element('inline-equipment').hidden = cards;
+  for (const button of inventoryButtons) button.setAttribute('aria-pressed', String(button.dataset.inventory === category));
+  for (const button of equipmentButtons) button.dataset.active = String(button.dataset.equipment === category);
+  if (cards) renderCardList();
+  else {
+    selectedEquipment = category;
+    renderEquipmentChoices();
+  }
+  inventoryScroll.scrollTop = 0;
+}
+for (const button of inventoryButtons) button.addEventListener('click', () => selectInventory(button.dataset.inventory as typeof inventoryCategory));
+function itemPicture(id: string, position: EquipmentPosition): HTMLElement {
+  const picture = document.createElement('span');
+  picture.className = 'equipment-picture';
+  picture.setAttribute('aria-hidden', 'true');
+  const visual = position === 'weapon' ? WEAPON_VISUALS[id] : undefined;
+  if (visual) picture.append(thumbnail(visual.source, visual.thumbnail, 64, 48));
+  else picture.textContent = position === 'weapon' ? '◇' : '—';
+  return picture;
+}
+function updateEquipmentButtons(): void {
+  for (const button of equipmentButtons) {
+    const position = button.dataset.equipment as EquipmentPosition;
+    const control = equipmentControls[position];
+    const title = document.createElement('span');
+    title.textContent = equipmentTitles[position];
+    const name = document.createElement('strong');
+    name.textContent = control.selectedOptions[0]?.textContent?.split(' · ')[0] ?? '';
+    button.replaceChildren(title, itemPicture(control.value, position), name);
+    button.dataset.active = String(isPlayer() && inventoryCategory === position);
+  }
+}
 function renderEquipmentChoices(): void {
-  element('equipment-panel').hidden = selectedEquipment === null;
-  equipmentButtons.forEach(button => button.setAttribute('aria-expanded', String(button.dataset.equipment === selectedEquipment)));
   const choices = element('equipment-choices');
   const focusedChoice = choices.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.choice : undefined;
-  const scrollTop = choices.scrollTop;
-  choices.replaceChildren();
-  if (!selectedEquipment) return;
   const control = equipmentControls[selectedEquipment];
-  element('equipment-title').textContent = { weapon: 'Vũ khí chính · 23 mẫu', offhand: 'Tay phụ', armor: 'Giáp', accessory: 'Phụ kiện' }[selectedEquipment];
-  const options = [...control.options];
-  if (selectedEquipment === 'weapon') options.sort((a, b) => Number(hasWeaponVisual(b.value)) - Number(hasWeaponVisual(a.value)));
+  const weapons = selectedEquipment === 'weapon';
+  element('equipment-title').textContent = equipmentTitles[selectedEquipment] + (weapons ? ` · ${ACTIVE_WEAPONS.length} mẫu` : '');
+  element('weapon-search-label').hidden = !weapons;
+  const query = fold(equipmentSearch.value);
+  const options = [...control.options].filter(option => !weapons || [
+    option.textContent, option.value, (option.parentElement as HTMLOptGroupElement).label,
+  ].some(value => fold(value ?? '').includes(query)));
+  element('equipment-empty').hidden = options.length > 0;
+  choices.replaceChildren();
   for (const option of options) {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'equipment-choice';
     button.dataset.choice = option.value; button.disabled = option.disabled;
     button.setAttribute('aria-pressed', String(control.value === option.value));
-    const v = selectedEquipment === 'weapon' ? WEAPON_VISUALS[option.value] : undefined;
-    const picture = document.createElement('span'); picture.className = 'equipment-picture';
-    if (v) {
-      const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 48; canvas.setAttribute('aria-hidden', 'true');
-      const image = new Image(); image.onload = () => {
-        const context = canvas.getContext('2d')!; context.imageSmoothingEnabled = false;
-        const [x, y, w, h] = v.thumbnail, s = Math.min(56 / w, 40 / h);
-        context.drawImage(image, x, y, w, h, (64 - w * s) / 2, (48 - h * s) / 2, w * s, h * s);
-      }; image.src = v.source; picture.append(canvas);
-    } else { picture.textContent = selectedEquipment === 'weapon' ? '◇' : '—'; picture.setAttribute('aria-hidden', 'true'); }
+    const picture = itemPicture(option.value, selectedEquipment);
     const text = document.createElement('span'), name = document.createElement('strong'), note = document.createElement('small');
-    name.textContent = v?.name ?? option.textContent;
-    const weapon = ACTIVE_WEAPONS.find(item => item.id === option.value);
-    note.textContent = weapon ? `${weapon.damagePhysicalWeapon} DMG gốc · ${weapon.attackInterval}s · ${v ? 'Sprite thật' : 'Chưa có sprite'}`
-      : selectedEquipment === 'offhand' ? (option.value === 'shield' ? '30 HP barrier · hình khối' : 'Không chiếm tay phụ') : '';
+    const [label, ...stats] = (option.textContent ?? '').split(' · ');
+    name.textContent = label;
+    const weapon = weapons ? ACTIVE_WEAPONS.find(item => item.id === option.value) : undefined;
+    note.textContent = weapon
+      ? `${FAMILY_LABELS[weapon.animationFamily]} · ${weapon.damagePhysicalWeapon} sát thương gốc · ${weapon.attackInterval}s/đòn${hasWeaponVisual(weapon.id) ? '' : ' · Chưa có sprite'}`
+      : option.disabled ? 'Vũ khí hiện tại chiếm cả hai tay' : stats.join(' · ');
     text.append(name);
     if (note.textContent) text.append(note);
     button.append(picture, text);
-    button.addEventListener('click', () => { control.value = option.value; control.dispatchEvent(new Event('change', { bubbles: true })); });
+    button.addEventListener('click', () => {
+      if (control.value !== option.value) {
+        control.value = option.value;
+        control.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
     choices.append(button);
   }
-  choices.scrollTop = scrollTop;
   if (focusedChoice !== undefined) [...choices.querySelectorAll<HTMLButtonElement>('button')]
     .find(button => button.dataset.choice === focusedChoice)?.focus({ preventScroll: true });
 }
+function openPicker(id: string, opener: HTMLElement, focus: string): void {
+  const dialog = element<HTMLDialogElement>(id);
+  dialog.addEventListener('close', () => opener.focus(), { once: true });
+  dialog.showModal();
+  const scroll = dialog.querySelector('.dialog-scroll');
+  if (scroll) scroll.scrollTop = 0;
+  element(focus).focus({ preventScroll: true });
+}
+for (const dialog of document.querySelectorAll<HTMLDialogElement>('.game-dialog')) {
+  dialog.querySelector('[data-close]')?.addEventListener('click', () => dialog.close());
+}
 for (const button of equipmentButtons) button.addEventListener('click', () => {
-  const key = button.dataset.equipment as keyof typeof equipmentControls;
-  selectedEquipment = selectedEquipment === key ? null : key; renderEquipmentChoices();
-  if (selectedEquipment) {
-    element('equipment-title').focus({ preventScroll: true });
-    element('equipment-panel').scrollIntoView({ block: 'nearest' });
+  const position = button.dataset.equipment as EquipmentPosition;
+  equipmentSearch.value = '';
+  if (isPlayer()) {
+    selectInventory(position);
+    inventoryButtons.find(item => item.dataset.inventory === position)?.focus();
+    return;
   }
+  selectedEquipment = position;
+  renderEquipmentChoices();
+  openPicker('equipment-panel', button, 'equipment-title');
 });
-element('close-equipment').addEventListener('click', () => {
-  const previous = selectedEquipment; selectedEquipment = null; renderEquipmentChoices();
-  equipmentButtons.find(button => button.dataset.equipment === previous)?.focus();
-});
+equipmentSearch.addEventListener('input', renderEquipmentChoices);
 element('try-attack').addEventListener('click', () => workshopScene.attack());
 element('flip-preview').addEventListener('click', () => workshopScene.flip());
 element<HTMLInputElement>('still-preview').addEventListener('change', event => workshopScene.setStill((event.target as HTMLInputElement).checked));
@@ -277,6 +390,87 @@ let editorSlot = 0;
 let loadedDraft = '';
 let draftDirty = false;
 let editorNotice = '';
+let draftAppearance: string | undefined;
+const drafts = new Map<number, UnitBuild>();
+const retainedDrafts = new Set<number>();
+function removeDraft(slot: number): void {
+  drafts.delete(slot);
+  retainedDrafts.delete(slot);
+}
+let useAppliedBuilds = false;
+let swappedSkins: AppearanceId[] | undefined;
+let battleSkins: readonly AppearanceId[] | undefined;
+function playerSkins(): readonly AppearanceId[] {
+  if (swappedSkins) return swappedSkins;
+  const used = new Set<AppearanceId>();
+  const preferred = battle.loadout.map((_, slot) => {
+    const custom = battle.getCustomProfile(slot)?.build.appearanceId as AppearanceId | undefined;
+    if (custom && !used.has(custom)) { used.add(custom); return custom; }
+  });
+  const available = APPEARANCES.map(entry => entry.id).filter(id => !used.has(id));
+  return preferred.map(id => id ?? available.shift()!);
+}
+const skinDialog = element<HTMLDialogElement>('skin-picker');
+const skinChoices = element('skin-choices');
+const skinNote = element('skin-swap-note');
+const confirmSkin = element<HTMLButtonElement>('confirm-skin');
+let skinSlot = 0;
+let swapWith: number | undefined;
+function openSkins(slot: number, opener: HTMLElement): void {
+  skinSlot = slot;
+  swapWith = undefined;
+  confirmSkin.hidden = true;
+  const lineup = playerSkins();
+  element('skin-title').textContent = `Ngoại hình · vị trí ${slot + 1}`;
+  skinNote.textContent = '';
+  skinChoices.replaceChildren(...APPEARANCES.map(({ id, name }) => {
+    const other = lineup.indexOf(id);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.skinChoice = id;
+    button.setAttribute('aria-pressed', String(slot === other));
+    const title = document.createElement('strong');
+    title.textContent = name;
+    const status = document.createElement('small');
+    status.textContent = slot === other ? 'Đang dùng' : `Vị trí ${other + 1}`;
+    button.append(portrait(id), title, status);
+    button.addEventListener('click', () => {
+      swapWith = slot === other ? undefined : other;
+      confirmSkin.hidden = swapWith === undefined;
+      for (const item of skinChoices.querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === button));
+      skinNote.textContent = swapWith === undefined ? 'Đây là ngoại hình đang dùng.'
+        : `Đổi ngoại hình vị trí ${slot + 1} và ${other + 1}. Trang bị và chỉ số giữ nguyên.`;
+    });
+    return button;
+  }));
+  openPicker('skin-picker', opener, 'skin-title');
+}
+confirmSkin.addEventListener('click', () => {
+  if (swapWith === undefined || battle.phase !== 'ready') return;
+  const lineup = [...playerSkins()];
+  [lineup[skinSlot], lineup[swapWith]] = [lineup[swapWith], lineup[skinSlot]];
+  swappedSkins = lineup;
+  element('appearance-status').textContent = `Đã đổi ngoại hình vị trí ${skinSlot + 1} và ${swapWith + 1}.`;
+  skinDialog.close();
+  previewBuild();
+  updateUi();
+});
+element('workshop-skin').addEventListener('click', event => openSkins(editorSlot, event.currentTarget as HTMLElement));
+const prepareCharacters = battle.loadout.map((_, slot) => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.characterSlot = String(slot);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.innerHTML = '<span class="character-portrait"></span><strong></strong><small></small>';
+  button.addEventListener('click', () => openSkins(slot, button));
+  element('prepare-characters').append(button);
+  return button;
+});
+const comingSkin = document.createElement('div');
+comingSkin.className = 'coming-skin';
+comingSkin.textContent = '⌑ Sắp ra mắt';
+comingSkin.setAttribute('aria-disabled', 'true');
+skinChoices.after(comingSkin);
 const gripLabel = (p: CompiledUnitProfile) => p.gripMode === 'fixed_two_hand' ? 'Hai tay cố định · tay phụ trống'
   : p.shieldHp ? 'Một tay + Khiên' : p.gripMode === 'two_hand_grip' ? 'Cầm hai tay +30% · tay phụ trống' : 'Một tay · tay phụ trống';
 const summaries = Array.from({ length: 5 }, (_, slot) => {
@@ -284,11 +478,12 @@ const summaries = Array.from({ length: 5 }, (_, slot) => {
   button.type = 'button';
   button.className = 'build-summary';
   button.dataset.slot = String(slot);
-  button.innerHTML = '<strong></strong><span></span><small></small><b>Sửa slot</b>';
+  button.innerHTML = '<span class="character-portrait player-only"></span><strong></strong><span class="summary-name"></span><small class="summary-status player-only"></small><small class="dev-only"></small><b>Sửa slot</b>';
   button.addEventListener('click', () => {
     if (battle.phase !== 'ready') return;
     selectEditor(slot);
-    customWeapon.focus();
+    if (isPlayer()) button.focus();
+    else customWeapon.focus();
   });
   element('slot-summaries').append(button);
   return button;
@@ -307,7 +502,7 @@ for (const family of ['one_hand_slash', 'one_hand_pierce', 'one_hand_blunt', 'po
 customWeapon.value = 'axe';
 function draftBuild(): UnitBuild {
   const ids = CARD_POSITIONS.flatMap(position => draftSockets[position] ?? []);
-  return { coreId: 'infantry_demo', appearanceId: customAppearance.value,
+  return { coreId: 'infantry_demo', ...(draftAppearance === undefined ? {} : { appearanceId: draftAppearance }),
     ...(ids.length === 1 ? { supportCardId: ids[0] } : ids.length > 1 ? { cardSockets: draftSockets } : {}),
     equipment: { mainHand: customWeapon.value,
     armor: customArmor.value || null, accessory: customAccessory.value || null,
@@ -322,7 +517,7 @@ function removeDraftCard(id: SupportCardId): void {
   else delete draftSockets[position];
 }
 
-function initCardLibrary(): void {
+function initCardLibrary(): () => void {
   type Entry = typeof SUPPORT_CARDS[number];
   const dialog = element<HTMLDialogElement>('card-library');
   const opener = element<HTMLButtonElement>('open-card-library');
@@ -333,6 +528,8 @@ function initCardLibrary(): void {
   const scroll = dialog.querySelector<HTMLElement>('.card-library-scroll')!;
   const search = element<HTMLInputElement>('card-library-search');
   const category = element<HTMLSelectElement>('card-library-category');
+  const compatible = element<HTMLInputElement>('compatible-cards');
+  const action = element<HTMLButtonElement>('card-detail-action');
   const cards = [...SUPPORT_CARDS].sort((a, b) => a.definition.sourceStt - b.definition.sourceStt);
   const approvedArt = {
     fire_enchant_20: { path: './assets/cards/card-020-yem-phep-lua.png', alt: 'Lưỡi kiếm cong sáng cam, bao quanh bởi ngọn lửa' },
@@ -368,6 +565,16 @@ function initCardLibrary(): void {
   const glyphs = { fire: '♨', ice: '❄', electric: 'ϟ', light: '✦', dark: '☾', shockwave: '◉', lifesteal: '♥', regeneration: '✚' };
   let origin: HTMLButtonElement | undefined;
   let browseTop = 0;
+
+  function toggleCard(card: Entry): void {
+    if (battle.phase !== 'ready') return;
+    const id = card.definition.id;
+    const equipped = draftSockets[card.equipment.kind]?.includes(id);
+    if (equipped) removeDraftCard(id);
+    else attachDraftCard(card);
+    customSupportCard.value = equipped ? CARD_POSITIONS.flatMap(position => draftSockets[position] ?? [])[0] ?? '' : id;
+    reviseDraft();
+  }
 
   function artOf(card: Entry, art: HTMLElement, caption: HTMLElement, isDetail: boolean): void {
     const definition = card.definition;
@@ -418,7 +625,8 @@ function initCardLibrary(): void {
       : definition.sourceStt === 57 ? 'TEMP_R3C · ' : '';
     element('card-detail-effect').textContent = legacy + card.description + regen;
     element('card-detail-play-effect').textContent = playEffect(card.description) + (regen ? ' Cộng vào nhịp hồi HP chung.' : '');
-    const requirement = equipment.kind === 'weapon'
+    const requirement = card.kind === 'enchant' ? `Vũ khí chính · ${ACTIVE_WEAPONS.length} mẫu đang hoạt động`
+      : equipment.kind === 'weapon'
       ? ACTIVE_WEAPONS.filter(item => supportsCard(card, item, undefined)).map(item =>
         WEAPON_CATALOG.find(source => source.id === item.id)!.sourceName).join(', ')
       : `Có ${definition.sourceType.toLocaleLowerCase('vi')} hợp lệ`;
@@ -427,22 +635,35 @@ function initCardLibrary(): void {
     element('card-detail-cd').textContent = `+${definition.extraCooldown}s`;
     const fits = supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory);
     const equipped = profileCards(profile).some(entry => entry.id === definition.id);
+    const attachedHere = draftSockets[equipment.kind] ?? [];
+    const replacing = attachedHere.length >= socketLimit(draftRarity[equipment.kind])
+      ? findSupportCard(attachedHere.at(-1)) : undefined;
     element('card-detail-draft').textContent = `Nháp hiện tại · ${profile.cost} Vàng · ${profile.cooldown}s CD. ${equipped
       ? 'Đã gắn thẻ này trong nháp.' : fits ? 'Trang bị phù hợp với thẻ này.' : card.incompatible}`;
+    action.disabled = !fits || battle.phase !== 'ready';
+    action.textContent = equipped ? 'Gỡ thẻ' : fits && replacing ? `Thay ${cardName(replacing.definition)}` : 'Gắn thẻ';
+    action.onclick = () => {
+      toggleCard(card);
+      dialog.close();
+    };
     origin = button;
     browseTop = scroll.scrollTop;
-    browse.hidden = true;
+    if (isPlayer()) dialog.showModal();
+    else browse.hidden = true;
     detail.hidden = false;
     scroll.scrollTop = 0;
     title.focus({ preventScroll: true });
   }
 
-  const fold = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
   function renderList(): void {
     const query = fold(search.value).replace(/^#\s*/, '');
+    const draft = draftBuild();
+    const weapon = ACTIVE_WEAPONS.find(item => item.id === draft.equipment.mainHand);
+    const fits = (card: Entry) => supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory);
     const visible = cards.filter(card => (!category.value || card.equipment.kind === category.value)
-      && fold(cardName(card.definition)).includes(query));
+      && (!compatible.checked || fits(card)) && fold(cardName(card.definition)).includes(query));
     element('card-library-empty').hidden = visible.length > 0;
+    const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.cardStt : undefined;
     list.replaceChildren(...visible.map(card => {
       const row = document.createElement('li');
       const button = document.createElement('button');
@@ -462,26 +683,53 @@ function initCardLibrary(): void {
       source.append(rank);
       const artStatus = document.createElement('small');
       artStatus.className = 'card-art-status';
+      const eligibility = document.createElement('small');
+      const equipped = draftSockets[card.equipment.kind]?.includes(card.definition.id);
+      const valid = fits(card);
+      eligibility.className = 'card-eligibility player-only';
+      eligibility.dataset.fit = equipped ? 'equipped' : valid ? 'valid' : 'invalid';
+      eligibility.textContent = equipped ? 'Đã gắn' : valid ? 'Có thể gắn' : `Không phù hợp · ${card.incompatible}`;
       artOf(card, art, artStatus, false);
-      copy.append(name, source, artStatus);
+      copy.append(name, source, eligibility, artStatus);
       button.append(art, copy);
-      button.addEventListener('click', () => showDetail(card, button));
       row.append(button);
+      if (isPlayer()) {
+        button.disabled = !valid;
+        button.setAttribute('aria-pressed', String(Boolean(equipped)));
+        const ids = draftSockets[card.equipment.kind] ?? [];
+        const current = ids.length >= socketLimit(draftRarity[card.equipment.kind]) ? findSupportCard(ids.at(-1)) : undefined;
+        if (valid) eligibility.textContent = equipped ? 'Đã gắn · Bấm để gỡ'
+          : current ? `Thay #${current.definition.sourceStt} · ${current.definition.name}` : 'Có thể gắn';
+        source.textContent = `${card.definition.sourceType} · +${card.definition.extraCost} Vàng · +${card.definition.extraCooldown}s CD`;
+        button.addEventListener('click', () => toggleCard(card));
+        const info = document.createElement('button');
+        info.type = 'button';
+        info.className = 'card-info setup-button';
+        info.textContent = 'Chi tiết';
+        info.setAttribute('aria-label', `Chi tiết ${cardName(card.definition)}`);
+        info.setAttribute('aria-haspopup', 'dialog');
+        info.addEventListener('click', () => showDetail(card, info));
+        row.append(info);
+      } else button.addEventListener('click', () => showDetail(card, button));
       return row;
     }));
+    if (focused) list.querySelector<HTMLButtonElement>(`[data-card-stt="${focused}"]`)?.focus({ preventScroll: true });
   }
 
   element('card-library-count').textContent = `${cards.length} thẻ thử nghiệm · ${72 - cards.length} thẻ chưa triển khai`;
   opener.addEventListener('click', () => {
     detail.hidden = true;
     browse.hidden = false;
+    search.value = '';
+    category.value = '';
+    compatible.checked = false;
     renderList();
     dialog.showModal();
     scroll.scrollTop = 0;
     close.focus();
   });
   close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => opener.focus());
+  dialog.addEventListener('close', () => (isPlayer() ? origin : opener)?.focus());
   element('card-library-back').addEventListener('click', () => {
     detail.hidden = true;
     browse.hidden = false;
@@ -490,6 +738,8 @@ function initCardLibrary(): void {
   });
   search.addEventListener('input', renderList);
   category.addEventListener('change', renderList);
+  compatible.addEventListener('change', renderList);
+  return renderList;
 }
 
 function renderSockets(): void {
@@ -518,7 +768,10 @@ function renderSockets(): void {
         removeDraftCard(id);
         if (pickerCard === id) customSupportCard.value = '';
         reviseDraft();
-        customSupportCard.focus();
+        if (isPlayer()) {
+          selectInventory('cards');
+          inventoryButtons.at(-1)?.focus();
+        } else customSupportCard.focus();
       });
       chips.append(remove);
     }
@@ -546,7 +799,7 @@ function previewBuild(): string {
   pickerCard = selectedCard?.definition.id;
   renderSockets();
   const draft = draftBuild();
-  const plain = compileBuild({ coreId: draft.coreId, appearanceId: draft.appearanceId, equipment: draft.equipment });
+  const plain = compileBuild({ coreId: draft.coreId, ...(draftAppearance === undefined ? {} : { appearanceId: draftAppearance }), equipment: draft.equipment });
   const p = Object.keys(draftSockets).length ? compileBuild(draft) : plain;
   const hammerHint = 'Búa chiến đã có AOE và không gắn thêm Chấn động.';
   const equippedCount = profileCards(p).length;
@@ -557,7 +810,7 @@ function previewBuild(): string {
     const card = selectedCard.definition;
     cardNote = `Thẻ đang gắn · ${cardName(card)}. ${selectedCard.description}`;
     cardAnalysis = ` Thử nghiệm · Hạng nguồn ${card.sourceRank} (${card.sourceType}).`;
-  } else if (customSupportCard.disabled) {
+  } else if (!supportsCard(findSupportCard('shockwave_40')!, weapon, undefined)) {
     const shockwaveHint = weapon.id === 'war_hammer' ? hammerHint : 'Chấn động chỉ gắn cho Club, Mace và Morning Star.';
     cardNote = `Không gắn thẻ. ${shockwaveHint} Tái tạo cần Giáp. Hấp huyết cần Mace.`;
   } else if (weapon.id === 'war_hammer') cardNote = `Không gắn thẻ. ${hammerHint}`;
@@ -574,7 +827,7 @@ function previewBuild(): string {
   document.querySelectorAll<HTMLButtonElement>('[data-appearance]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.appearance === p.appearanceId)));
   element('grip-note').textContent = p.gripMode === 'fixed_two_hand' ? 'Vũ khí hai tay cố định · chiếm cả hai tay, không mang Khiên; không cộng thêm 30%.'
     : p.gripMode === 'two_hand_grip' ? 'Cầm hai tay (+30% damage vũ khí) · không mang Khiên.'
-      : p.shieldHp ? `Một tay + Khiên · Giảm ${TEMP_R2BAL1.shieldReductionPercent}% phần đòn Khiên đỡ. Tốc khi còn Khiên ${p.speed} · khi vỡ ${p.speed + TEMP_R2BAL1.brokenShieldSpeedBonus}.`
+      : p.shieldHp ? `Một tay + Khiên · ${p.shieldHp} HP Khiên. Giảm ${TEMP_R2BAL1.shieldReductionPercent}% phần đòn Khiên đỡ. Tốc khi còn Khiên ${p.speed} · khi vỡ ${p.speed + TEMP_R2BAL1.brokenShieldSpeedBonus}.`
         : 'Một tay · không có bonus 30%.';
   element('custom-stats').textContent = `Bộ Binh demo · ${equipmentLabel(p)} · ${p.role} · HP thân ${p.hp} / HP Khiên ${p.shieldHp} · Damage mỗi hit ${p.damage} = lõi ${p.damagePhysicalCore} + vũ khí ${p.damagePhysicalWeaponBase} + bonus ${p.weaponBonus} (làm tròn) · Interval ${p.attackInterval}s · Windup ${p.windup}s · Tầm ${p.attackRange} · Tốc ${p.speed} · Giá ${p.cost} Vàng · CD ${p.cooldown}s`;
   const details = `Đòn cơ bản · ${p.behavior.kind === 'single_target' ? 'Đơn mục tiêu' : describeCombatBehavior(p.behavior)}`;
@@ -587,34 +840,46 @@ function previewBuild(): string {
   ].map(([analysis, play, value]) =>
     `<div><dt><span class="dev-only">${analysis}</span><span class="player-only">${play}</span></dt><dd>${value}</dd></div>`).join('');
   const mapped = hasWeaponVisual(p.weaponId);
-  element('visual-caption').textContent = `${appearanceName(p.appearanceId)} · ` + (mapped ? `${WEAPON_VISUALS[p.weaponId].name} · ${gripLabel(p)}` : `${WEAPON_CATALOG.find(item => item.id === p.weaponId)!.sourceName} · Chưa có sprite — hình học trong trận`);
+  const skin = isPlayer() ? playerSkins()[editorSlot] : p.appearanceId;
+  element('visual-caption').textContent = `${appearanceName(skin)} · ` + (mapped ? `${WEAPON_VISUALS[p.weaponId].name} · ${gripLabel(p)}` : `${WEAPON_CATALOG.find(item => item.id === p.weaponId)!.sourceName} · Chưa có sprite — hình học trong trận`);
   element<HTMLButtonElement>('try-attack').disabled = !mapped;
-  workshopScene.setProfile(p);
-  renderEquipmentChoices();
+  workshopScene.setProfile(p, skin);
+  updateEquipmentButtons();
+  if (isPlayer()) {
+    if (inventoryCategory === 'cards') renderCardList();
+    else renderEquipmentChoices();
+  } else if (equipmentDialog.open) renderEquipmentChoices();
   return removals.join(' ');
 }
-function loadEditor(notice = ''): void {
-  const profile = battle.getCustomProfile(editorSlot);
-  customSlot.value = String(editorSlot);
+function setDraftFields(build?: UnitBuild): void {
   // A preset starts with a valid, unapplied Axe draft; no previous slot's draft leaks in.
-  customWeapon.value = profile?.weaponId ?? 'axe';
-  customOffhand.value = profile?.build.equipment.offHand.kind ?? 'empty';
-  customArmor.value = profile?.build.equipment.armor ?? '';
-  customAccessory.value = profile?.build.equipment.accessory ?? '';
-  customAppearance.value = profile?.appearanceId ?? DEFAULT_APPEARANCE;
-  const equippedSockets = profile ? socketsOf(profile.build) : {};
+  customWeapon.value = build?.equipment.mainHand ?? 'axe';
+  customOffhand.value = build?.equipment.offHand.kind ?? 'empty';
+  customArmor.value = build?.equipment.armor ?? '';
+  customAccessory.value = build?.equipment.accessory ?? '';
+  draftAppearance = build?.appearanceId;
+  customAppearance.value = draftAppearance ?? DEFAULT_APPEARANCE;
+  const equippedSockets = build ? socketsOf(build) : {};
   draftSockets = Object.fromEntries(CARD_POSITIONS.filter(position => equippedSockets[position]?.length)
     .map(position => [position, [...equippedSockets[position]!]]));
-  draftRarity = profile?.build.equipment.socketRarity ?? {};
+  draftRarity = build?.equipment.socketRarity ?? {};
   customSupportCard.value = CARD_POSITIONS.flatMap(position => draftSockets[position] ?? [])[0] ?? '';
-  previewBuild();
+}
+function loadEditor(notice = ''): void {
+  customSlot.value = String(editorSlot);
+  setDraftFields(battle.getCustomProfile(editorSlot)?.build);
   loadedDraft = JSON.stringify(draftBuild());
-  draftDirty = false;
+  const saved = drafts.get(editorSlot);
+  if (saved) setDraftFields(saved);
+  draftDirty = Boolean(saved);
+  previewBuild();
   editorNotice = notice;
 }
 function selectEditor(slot: number): void {
   if (slot === editorSlot) return;
-  const notice = draftDirty ? `Đã bỏ nháp chưa áp dụng của slot ${editorSlot + 1}.` : '';
+  const discard = !isPlayer() && draftDirty && !retainedDrafts.has(editorSlot);
+  const notice = discard ? `Đã bỏ nháp chưa áp dụng của slot ${editorSlot + 1}.` : '';
+  if (discard) removeDraft(editorSlot);
   editorSlot = slot;
   loadEditor(notice);
   updateUi();
@@ -623,12 +888,18 @@ customSlot.addEventListener('change', () => {
   if (battle.phase === 'ready') selectEditor(Number(customSlot.value));
 });
 function reviseDraft(): void {
+  useAppliedBuilds = false;
   editorNotice = previewBuild();
   draftDirty = JSON.stringify(draftBuild()) !== loadedDraft;
+  if (draftDirty) {
+    drafts.set(editorSlot, structuredClone(draftBuild()));
+    if (isPlayer()) retainedDrafts.add(editorSlot);
+  } else removeDraft(editorSlot);
   updateUi();
 }
 for (const control of [customWeapon, customOffhand, customArmor, customAccessory, customAppearance]) control.addEventListener('change', () => {
   if (battle.phase !== 'ready') return;
+  if (control === customAppearance) draftAppearance = customAppearance.value;
   const position = CARD_POSITIONS.find(position => positionControls[position] === control);
   if (position && draftRarity[position]) {
     const { [position]: _, ...rest } = draftRarity;
@@ -638,36 +909,47 @@ for (const control of [customWeapon, customOffhand, customArmor, customAccessory
   }
   reviseDraft();
 });
+function attachDraftCard(card: (typeof SUPPORT_CARDS)[number]): void {
+  const position = card.equipment.kind;
+  const id = card.definition.id;
+  const ids = draftSockets[position] ?? [];
+  if (ids.includes(id)) return;
+  const room = socketLimit(draftRarity[position]);
+  draftSockets[position] = ids.length < room ? [...ids, id] : [...ids.slice(0, -1), id];
+}
 customSupportCard.addEventListener('change', () => {
   if (battle.phase !== 'ready') return;
   const card = findSupportCard(customSupportCard.value);
   if (!card) {
     if (pickerCard) removeDraftCard(pickerCard);
-  } else {
-    const position = card.equipment.kind;
-    const id = card.definition.id;
-    const ids = draftSockets[position] ?? [];
-    if (!ids.includes(id)) {
-      const room = socketLimit(draftRarity[position]);
-      draftSockets[position] = ids.length < room ? [...ids, id] : [...ids.slice(0, -1), id];
-    }
-  }
+  } else attachDraftCard(card);
   reviseDraft();
 });
 element('apply-custom').addEventListener('click', () => {
   if (battle.setCustomBuild(editorSlot, draftBuild())) {
+    useAppliedBuilds = false;
+    removeDraft(editorSlot);
     loadEditor(`Đã áp dụng riêng slot ${editorSlot + 1}.`);
     updateUi();
   }
 });
 element('clear-custom').addEventListener('click', () => {
   if (battle.clearCustomBuild(editorSlot)) {
+    useAppliedBuilds = false;
+    removeDraft(editorSlot);
     loadEditor(`Đã trả riêng slot ${editorSlot + 1} về preset.`);
     updateUi();
   }
 });
-loadEditor();
-initCardLibrary();
+element('reset-draft').addEventListener('click', () => {
+  useAppliedBuilds = false;
+  removeDraft(editorSlot);
+  loadEditor('Đã hoàn tác bản nháp.');
+  updateUi();
+  element('apply-custom').focus();
+});
+const renderCardList = initCardLibrary();
+mountWorkshopInventory();
 let selected: UnitKind[] = [...battle.loadout];
 const armory = UNIT_KINDS.map(kind => {
   const profile = TEMP_R1D_UNITS[kind];
@@ -699,6 +981,13 @@ const armory = UNIT_KINDS.map(kind => {
   element('armory-choices').append(button);
   return { button, kind };
 });
+const presetPicker = element<HTMLDialogElement>('preset-picker');
+const presetChoices = element('armory-choices');
+element('open-presets').addEventListener('click', event => {
+  element('preset-mount').append(presetChoices);
+  openPicker('preset-picker', event.currentTarget as HTMLElement, 'preset-title');
+});
+presetPicker.addEventListener('close', () => element('preset-home').append(presetChoices));
 function prepareSlots(side: Side) {
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(`#${side === 'friendly' ? 'player' : 'bot'}-slots .slot`));
   if (buttons.length !== 5) throw new Error('Expected five slots per side');
@@ -747,7 +1036,8 @@ function updateUi(): void {
   const highlighted = battle.botChoice && battle.elapsed - battle.botChoice.at < 1 ? battle.botChoice.slot : -1;
   const customs = battle.loadout.map((_, slot) => battle.getCustomProfile(slot));
   const customKey = customs.map(p => p ? JSON.stringify(p.build) : '').join(',');
-  const ui = [battle.phase, battle.mode, customKey, editorSlot, draftDirty, editorNotice, selected.join(','), battle.loadout.join(','), Math.floor(battle.gold.friendly), Math.floor(battle.gold.enemy), ...remaining.friendly, ...remaining.enemy, ...ready.friendly, ...ready.enemy, highlighted, battle.botChoice?.at, friendlyCount, battle.hits, battle.playerHp, battle.enemyHp, battle.event].join('|');
+  const skins = playerSkins();
+  const ui = [battle.phase, battle.mode, customKey, skins.join(','), editorSlot, [...drafts.keys()].join(','), editorNotice, selected.join(','), battle.loadout.join(','), Math.floor(battle.gold.friendly), Math.floor(battle.gold.enemy), ...remaining.friendly, ...remaining.enemy, ...ready.friendly, ...ready.enemy, highlighted, battle.botChoice?.at, friendlyCount, battle.hits, battle.playerHp, battle.enemyHp, battle.event].join('|');
   if (ui === previousUi) return;
   previousUi = ui;
   gold.textContent = String(Math.floor(battle.gold.friendly));
@@ -765,7 +1055,6 @@ function updateUi(): void {
   modeSelect.disabled = battle.phase !== 'ready';
   if (modeDescription.textContent !== BATTLE_MODES[battle.mode].description) modeDescription.textContent = BATTLE_MODES[battle.mode].description;
   const solo = battle.mode === 'solo';
-  playStageList.hidden = solo;
   if (playMatchNote.textContent !== playMatchNotes[battle.mode]) playMatchNote.textContent = playMatchNotes[battle.mode];
   for (const { stage, option, button } of stageControls) {
     button.disabled = option.disabled || modeSelect.disabled;
@@ -782,26 +1071,49 @@ function updateUi(): void {
   element('replay-hint').hidden = solo;
   element('battle-preview').hidden = battle.phase !== 'ready';
   const customCount = customs.filter(Boolean).length;
-  element('team-overview').textContent = customCount ? `${customCount}/5 quân đã trang bị` : '';
-  element('play-roster-help').hidden = battle.phase !== 'ready';
-  const rosterCount = element('play-roster-count');
-  const countLabel = battle.phase === 'ready' ? `Đã chọn ${selected.length}/5` : 'Đội hình đã khóa';
-  if (rosterCount.textContent !== countLabel) rosterCount.textContent = countLabel;
+  element('battle-mode-title').textContent = modeNames[battle.mode];
+  paintMode(element('battle-mode-picture'), battle.mode);
+  element<HTMLButtonElement>('play-start').disabled = selected.length !== 5;
+  element('battle-readiness').textContent = selected.length === 5
+    ? `5/5 vị trí sẵn sàng · ${customCount} custom, ${5 - customCount} preset${drafts.size ? ` · ${drafts.size} nháp chưa áp dụng` : ''}`
+    : 'Cần đủ 5 preset. Mở Xưởng để hoàn tất đội hình.';
+  const count = battle.phase === 'ready' ? `${selected.length}/5 vị trí` : 'Đội hình đã khóa';
+  if (element('play-roster-count').textContent !== count) element('play-roster-count').textContent = count;
+  element('preset-count').textContent = `Đã chọn ${selected.length}/5`;
   workshopControls.disabled = battle.phase !== 'ready';
   element('custom-status').textContent = `${customs.filter(Boolean).length}/5 Custom · ${solo ? 'Bot dùng cùng năm slot đã áp dụng.' : 'Thay đổi trong Xưởng chỉ áp dụng cho Player.'}`;
-  element('editor-title').textContent = `Sửa slot ${editorSlot + 1} · Bộ Binh demo`;
+  element('editor-title').textContent = isPlayer() ? `Vị trí ${editorSlot + 1} · ${appearanceName(skins[editorSlot])}` : `Sửa slot ${editorSlot + 1} · Bộ Binh demo`;
   element('draft-status').textContent = `${editorNotice} ${battle.phase !== 'ready' ? 'Đội hình đã khóa; nháp không dùng trong trận.'
     : draftDirty ? `Slot ${editorSlot + 1}: Nháp chưa áp dụng — bấm Áp dụng build để thay slot này.`
       : customs[editorSlot] ? `Slot ${editorSlot + 1}: Đang xem bản đã áp dụng.`
         : `Slot ${editorSlot + 1}: Đang dùng Preset. Nháp Rìu gợi ý chưa áp dụng.`}`.trim();
   element<HTMLButtonElement>('clear-custom').disabled = battle.phase !== 'ready' || !customs[editorSlot];
+  element<HTMLButtonElement>('apply-custom').disabled = battle.phase !== 'ready';
+  element<HTMLButtonElement>('reset-draft').disabled = battle.phase !== 'ready';
+  element('reset-draft').hidden = !draftDirty;
+  function paintPortrait(button: HTMLButtonElement, id: AppearanceId): void {
+    if (button.dataset.skin === id) return;
+    button.dataset.skin = id;
+    button.querySelector('.character-portrait')!.replaceChildren(portrait(id));
+  }
+  prepareCharacters.forEach((button, slot) => {
+    paintPortrait(button, skins[slot]);
+    button.disabled = battle.phase !== 'ready';
+    button.querySelector('strong')!.textContent = appearanceName(skins[slot]);
+    button.querySelector('small')!.textContent = battle.getSlotProfile(slot).name;
+  });
   summaries.forEach((button, slot) => {
     const p = battle.getSlotProfile(slot), custom = customs[slot];
+    button.disabled = battle.phase !== 'ready';
+    paintPortrait(button, skins[slot]);
     button.setAttribute('aria-pressed', String(slot === editorSlot));
-    button.querySelector('strong')!.textContent = `Slot ${slot + 1} · ${custom ? 'Custom' : 'Preset'}`;
-    button.querySelector('span')!.textContent = p.name;
+    button.querySelector('strong')!.textContent = isPlayer() ? p.name : `Slot ${slot + 1} · ${custom ? 'Custom' : 'Preset'}`;
+    button.querySelector('.summary-name')!.textContent = isPlayer() ? (custom ? 'Custom' : 'Preset') : p.name;
+    const buildStatus = button.querySelector<HTMLElement>('.summary-status')!;
+    buildStatus.dataset.dirty = String(drafts.has(slot));
+    buildStatus.textContent = drafts.has(slot) ? 'Chưa áp dụng' : 'Đã áp dụng';
     button.dataset.appearanceId = custom?.appearanceId ?? '';
-    button.querySelector('small')!.textContent = [custom ? `${appearanceName(custom.appearanceId)} · ${gripLabel(custom)} · ${equipmentLabel(custom)}` : 'Trang bị preset cố định',
+    button.querySelector('small.dev-only')!.textContent = [custom ? `${appearanceName(custom.appearanceId)} · ${gripLabel(custom)} · ${equipmentLabel(custom)}` : 'Trang bị preset cố định',
       `${p.cost} Vàng`, `CD ${p.cooldown}s`, ...profileCards(custom).map(cardName)].join(' · ');
     button.querySelector('b')!.textContent = slot === editorSlot ? 'Đang sửa slot này' : `Sửa slot ${slot + 1}`;
   });
@@ -837,7 +1149,7 @@ function updateUi(): void {
         : state === 'cooling' ? `Hồi chiêu ${remaining[side][index]}s`
           : state === 'insufficient' ? 'Chưa đủ Vàng' : state === 'blocked' ? 'Cửa bị địch chặn' : side === 'enemy' ? 'Sẵn sàng' : 'Triệu hồi →';
   });
-  const labels = { ready: 'Sẵn sàng — bấm Bắt đầu', running: 'Đang giao chiến', won: 'Thắng — căn cứ địch đã bị phá', lost: 'Thua — căn cứ ta đã bị phá' };
+  const labels = { ready: isPlayer() ? 'Chưa bắt đầu' : 'Sẵn sàng — bấm Bắt đầu', running: 'Đang giao chiến', won: 'Thắng — căn cứ địch đã bị phá', lost: 'Thua — căn cứ ta đã bị phá' };
   let phaseLabel = battle.mode === 'solo' ? labels[battle.phase] : `${BATTLE_MODES[battle.mode].name} · ${labels[battle.phase]}`;
   if (battle.phase === 'won' && stage >= 0) {
     phaseLabel += !clearedThisMatch ? ' · Ải này đã hoàn thành.'
@@ -856,14 +1168,16 @@ function changeMatch(choice: string): void {
 modeSelect.addEventListener('change', () => changeMatch(modeSelect.value));
 function startMatch(): void {
   if (battle.phase === 'ready' && selected.length !== 5) return;
+  if (battle.phase === 'ready') battleSkins = isPlayer() || swappedSkins ? [...playerSkins()] : undefined;
   const seed = battle.phase === 'ready' && battle.mode !== 'solo' ? crypto.getRandomValues(new Uint32Array(1))[0] : undefined;
   battle.start(seed); updateUi();
-  tabScroll.battle = 0;
-  showTab('battle');
+  useAppliedBuilds = false;
+  showTab('battle', true, true);
 }
 function prepareMatch(): void {
   battle.prepare(); selected = [...battle.loadout];
-  loadEditor(draftDirty ? 'Đã bỏ nháp chưa áp dụng; đang xem đội hình dùng trong trận.' : 'Đã về chuẩn bị; giữ nguyên năm slot.');
+  if (!isPlayer()) for (const slot of drafts.keys()) if (!retainedDrafts.has(slot)) removeDraft(slot);
+  loadEditor('Đã về chuẩn bị.');
   updateUi();
   showTab('prepare');
 }
@@ -871,9 +1185,47 @@ start.addEventListener('click', startMatch);
 setup.addEventListener('click', prepareMatch);
 element('play-replay').addEventListener('click', startMatch);
 element('play-prepare').addEventListener('click', prepareMatch);
+function enterBattle(): void {
+  showTab('battle', true, true);
+}
+const draftDialog = element<HTMLDialogElement>('draft-confirm');
+let continueToBattle = enterBattle;
+function confirmPending(opener: HTMLElement, next: () => void): void {
+  if (!drafts.size || battle.phase !== 'ready' || (next === startMatch && useAppliedBuilds)) { next(); return; }
+  continueToBattle = next;
+  const pending = [...drafts.keys()].sort((a, b) => a - b).map(slot => slot + 1).join(', ');
+  element('pending-slots').textContent = `Vị trí ${pending} có bản nháp. Bạn có thể áp dụng các bản nháp này hoặc dùng đội hình đã áp dụng.`;
+  openPicker('draft-confirm', opener, 'keep-editing');
+}
+element('go-battle').addEventListener('click', event => confirmPending(event.currentTarget as HTMLElement, enterBattle));
+element('play-start').addEventListener('click', event => confirmPending(event.currentTarget as HTMLElement, startMatch));
+element('keep-editing').addEventListener('click', () => {
+  draftDialog.close();
+  showTab('workshop');
+});
+element('use-applied').addEventListener('click', () => {
+  useAppliedBuilds = true;
+  draftDialog.close();
+  continueToBattle();
+});
+element('apply-pending').addEventListener('click', () => {
+  for (const [slot, draft] of drafts) {
+    if (!battle.setCustomBuild(slot, draft)) return;
+    removeDraft(slot);
+  }
+  loadEditor('Đã áp dụng các bản nháp.');
+  updateUi();
+  draftDialog.close();
+  continueToBattle();
+});
+loadEditor();
 updateUi();
 
-const battleScene = new BattleScene(battle, updateUi);
+const battleScene = new BattleScene(battle, updateUi, (unit: Unit) => {
+  if (unit.side === 'enemy' && battle.mode !== 'solo') return undefined;
+  const slot = battle.getSummonSlot(unit);
+  return slot === undefined ? undefined : battleSkins?.[slot];
+});
 const game = new Phaser.Game({
   type: Phaser.CANVAS,
   parent: 'battlefield',

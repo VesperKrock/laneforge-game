@@ -10,6 +10,8 @@ R3 Preview gồm 18 thẻ thử nghiệm. 54 thẻ còn lại để lại cho R3
 
 ## TEMP · R3 Preview
 
+- #20–#24 gắn được lên cả 23 vũ khí chính đang hoạt động. Sát thương nguyên tố đi cùng đòn trực tiếp lên lính địch, gồm từng mục tiêu trúng đòn lan vốn có của Búa Chiến. Mỗi hit dùng cùng quy tắc Khiên, kháng, sát thương hiệu lực và xét trạng thái của Preview. Sát thương định kỳ, căn cứ và đòn lan do #40 sinh ra nằm ngoài lần kích hoạt này.
+- #40 giữ phạm vi Club, Mace và Morning Star. #41 giữ phạm vi Mace và tính hồi máu từ phần sát thương hợp lệ lên HP thân của mục tiêu chính.
 - Giữ phụ phí và thông số R3A–R3G đã dùng. `TEMP_R3_ALIGN` thử Nguyền rủa giảm 10% lượng hồi sau xác định lượng Hấp huyết thực và trước trần HP. Curse có một hệ số, tái áp làm mới thời hạn. Kháng cộng số học trước khi chặn ở 80%, tính damage và tỉ lệ proc theo hai kênh riêng.
 - `TEMP_THERMAL_SHOCK_V1` chỉ chạy khi fixture tạo `new Battle({ thermalShock: true })`. Một đòn Lửa trực tiếp có phần tiếp xúc hiệu lực có thể giải một Freeze và cộng tối đa 2 damage Lửa thô qua kháng và Khiên. Có thể phản ứng với Freeze mới cùng tick. Hai thẻ nguồn vẫn giữ tên, hạng và mô tả gốc Excel.
 

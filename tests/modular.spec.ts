@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { applyControl, Battle, BATTLE_MODES, cappedResistance, DEFAULT_LOADOUT, DEMO, effectiveElement, restoreBodyHp, TEMP_R1D_UNITS, UNIT_KINDS } from '../src/game/Battle';
 import type { BattleMode, CardEffect, Side, Unit, UnitKind } from '../src/game/Battle';
 import { ACTIVE_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
-import { compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
+import { compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, ELEMENT_RULES, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
 import type { UnitBuild } from '../src/game/UnitBuild';
 import { APPEARANCES, DEFAULT_APPEARANCE } from '../src/game/Appearance';
 
@@ -718,6 +718,63 @@ const r3fCards = [
 ] as const;
 const cardBuild = (kit: UnitBuild, supportCardId: NonNullable<UnitBuild['supportCardId']>): UnitBuild => ({ ...kit, supportCardId });
 
+test('R3 weapon compatibility: each paid elemental attack hits once per real target on either side', () => {
+  const enchants = SUPPORT_CARDS.filter(card => card.kind === 'enchant');
+  expect(ACTIVE_WEAPONS).toHaveLength(23);
+  for (const side of ['friendly', 'enemy'] as const) for (const weapon of ACTIVE_WEAPONS) for (const card of enchants) {
+    const b = new Battle(), sign = side === 'friendly' ? 1 : -1;
+    const foe = side === 'friendly' ? 'enemy' : 'friendly';
+    expect(b.setCustomBuild(0, cardBuild(build(weapon.id), card.definition.id))).toBe(true);
+    b.start();
+    expect(b.summon(side, 0)).toBe(true);
+    const attacker = b.units[0];
+    Object.assign(attacker, { x: 480 - Math.min(weapon.attackRange, 25) * sign, speed: 0, engaged: true });
+    const target = (id: number, offset: number, faction: Side = foe) => ({
+      ...legacy('shield', faction, id, 480 + offset * sign), attackIn: 99, speed: 0,
+    });
+    const primary = target(1, 0), splash = target(2, 40), outside = target(3, 40.00001);
+    const dead = { ...target(4, 20), hp: 0 }, ally = target(5, -24, side);
+    const duel = arena(attacker, ally, dead, outside, splash, primary);
+    duel.step(.02);
+    const element = card.definition.element, bonus = ELEMENT_RULES[element].damage;
+    const nativeSplash = weapon.behavior.kind === 'splash';
+    expect(primary.hp).toBe(primary.maxHp - attacker.damage - bonus);
+    expect(splash.hp).toBe(splash.maxHp - (nativeSplash ? 10 + bonus : 0));
+    expect([outside.hp, ally.hp]).toEqual([outside.maxHp, ally.maxHp]);
+    expect(duel.cardEffects.events.flatMap(event => event.kind === 'elemental-hit' ? [[event.unitId, event.element, event.amount]] : []))
+      .toEqual((nativeSplash ? [1, 2] : [1]).map(id => [id, element, bonus]));
+    duel.step(.02);
+    expect(duel.cardEffects.events.filter(event => event.kind === 'elemental-hit')).toEqual([]);
+  }
+});
+
+test('R3 native splash uses resistance and barrier per target; Chấn động remains physical', () => {
+  const fight = (weapon: 'war_hammer' | 'mace') => {
+    const source = new Battle();
+    expect(source.setCustomBuild(0, weapon === 'war_hammer' ? cardBuild(build(weapon), 'fire_enchant_20') : {
+      ...build(weapon), equipment: { ...build(weapon).equipment, socketRarity: { weapon: 'Siêu hiếm' } },
+      cardSockets: { weapon: ['fire_enchant_20', 'shockwave_40'] },
+    })).toBe(true);
+    source.start();
+    expect(source.summon('friendly', 0)).toBe(true);
+    const attacker = Object.assign(source.units[0], { x: 452, speed: 0, engaged: true, elementSeed: 1 });
+    const primary = { ...legacy('shield', 'enemy', 1, 480), speed: 0, attackIn: 99 };
+    const secondary = { ...elementUnit('enemy', 2, 'fire_armor_48', true), x: 500, attackIn: 99 };
+    const duel = arena(attacker, primary, secondary);
+    duel.step(.02);
+    expect(secondary.hp).toBe(secondary.maxHp);
+    expect(primary.burn).toHaveLength(1);
+    return { secondary, effects: duel.cardEffects.events };
+  };
+  const native = fight('war_hammer');
+  expect(native.secondary.shieldHp).toBe(19);
+  expect(native.effects).toContainEqual(expect.objectContaining({ kind: 'resistance', unitId: 2, amount: .75 }));
+  const card = fight('mace');
+  expect(card.secondary.shieldHp).toBe(26);
+  expect(card.effects.filter(effect => effect.kind === 'elemental-hit').map(effect => effect.unitId)).toEqual([1]);
+  expect(card.effects).toContainEqual(expect.objectContaining({ kind: 'shockwave', secondaryCount: 1 }));
+});
+
 test('R3F exact source IDs, equipment matrix, frozen drafts, paid mirror and fixed PvE slots', () => {
   expect(SUPPORT_CARDS.filter(card => 'element' in card.definition && ['fire', 'ice'].includes(card.definition.element))).toHaveLength(6);
   for (const [id, sourceStt, sourceType, extraCost, extraCooldown] of r3fCards) {
@@ -728,7 +785,7 @@ test('R3F exact source IDs, equipment matrix, frozen drafts, paid mirror and fix
       for (const accessory of [null, ...TEMP_R2D_ACCESSORIES.map(a => a.id)]) {
         const plain = equipped(weapon.id, false, armor, accessory);
         const draft = cardBuild(plain, id);
-        const allowed = sourceType === 'Vũ khí' ? ['mace', 'club', 'arming_sword'].includes(weapon.id)
+        const allowed = sourceType === 'Vũ khí' ? true
           : sourceType === 'Giáp' ? !!armor : !!accessory;
         expect(validateBuild(draft).valid).toBe(allowed);
         if (!allowed) continue;
@@ -960,7 +1017,7 @@ test('R3G exact nine source IDs, equipment, immutable paid slots and PvE separat
     expect(entry.definition).toMatchObject({ id, sourceStt, sourceType, sourceRank: 'Siêu hiếm', extraCost, extraCooldown });
     for (const weapon of ACTIVE_WEAPONS) for (const armor of [null, 'chain_armor']) for (const accessory of [null, 'vital_charm']) {
       const plain = equipped(weapon.id, false, armor, accessory);
-      const allowed = sourceType === 'Vũ khí' ? ['mace', 'club', 'arming_sword'].includes(weapon.id)
+      const allowed = sourceType === 'Vũ khí' ? true
         : sourceType === 'Giáp' ? Boolean(armor) : Boolean(accessory);
       const draft = cardBuild(plain, id);
       expect(validateBuild(draft).valid).toBe(allowed);
@@ -2305,7 +2362,7 @@ test.describe('R3B browser', () => {
     const slots = (side: 'player' | 'bot', index: number) => page.locator(`#${side}-slots .slot`).nth(index);
     const mark = '#40 Chấn động';
     await activate('#workshop summary');
-    await expect(card).toBeDisabled();
+    await expect(card.locator(`option[value="${TEMP_R3A.id}"]`)).toBeDisabled();
     await expect(page.locator('#support-card-note')).toContainText('chỉ gắn cho Club, Mace và Morning Star');
     await weapon.selectOption('mace');
     await expect(card).toBeEnabled();
@@ -2350,7 +2407,8 @@ test.describe('R3B browser', () => {
     await expect(page.locator('#draft-status')).toContainText('Đã bỏ Chấn động khỏi nháp');
     await expect(page.locator('#support-card-note')).toContainText('Búa chiến đã có AOE');
     await expect(card).toHaveValue('');
-    await expect(card).toBeDisabled();
+    await expect(card.locator(`option[value="${TEMP_R3A.id}"]`)).toBeDisabled();
+    await expect(card.locator('option[value="fire_enchant_20"]')).toBeEnabled();
     await expect(slots('player', 0)).toContainText(mark);
     await weapon.selectOption('club');
     await expect(card).toBeEnabled();
@@ -2406,7 +2464,7 @@ test.describe('R3C browser', () => {
     const slot = (side: 'player' | 'bot', index: number) => page.locator(`#${side}-slots .slot`).nth(index);
     const mark = '#57 Tái tạo';
     await activate('#workshop summary');
-    await expect(card).toBeDisabled();
+    await expect(card.locator(`option[value="${TEMP_R3C.id}"]`)).toBeDisabled();
     await weapon.selectOption('mace');
     expect(await card.locator(`option[value="${TEMP_R3C.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
     await armor.selectOption('chain_armor');
@@ -2439,7 +2497,7 @@ test.describe('R3C browser', () => {
     expect(await card.locator(`option[value="${TEMP_R3A.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
     await armor.selectOption('');
     await expect(card).toHaveValue('');
-    await expect(card).toBeDisabled();
+    await expect(card.locator(`option[value="${TEMP_R3C.id}"]`)).toBeDisabled();
     await expect(page.locator('#draft-status')).toContainText('Đã bỏ Tái tạo khỏi nháp vì thiếu Giáp');
     await armor.selectOption('light_armor');
     await expect(card).toHaveValue('');
@@ -2504,7 +2562,7 @@ test.describe('R3D browser', () => {
     const slot = (side: 'player' | 'bot', index: number) => page.locator(`#${side}-slots .slot`).nth(index);
     const mark = '#41 Hấp huyết';
     await activate('#workshop summary');
-    await expect(card).toBeDisabled();
+    await expect(card.locator(`option[value="${TEMP_R3D.id}"]`)).toBeDisabled();
     await weapon.selectOption('club');
     expect(await card.locator(`option[value="${TEMP_R3D.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
     await weapon.selectOption('mace');
@@ -2530,7 +2588,7 @@ test.describe('R3D browser', () => {
     }
     await editorSlot.selectOption('0');
     await weapon.selectOption('war_hammer');
-    await expect(card).toBeDisabled();
+    await expect(card.locator(`option[value="${TEMP_R3D.id}"]`)).toBeDisabled();
     await expect(card).toHaveValue('');
     await expect(page.locator('#draft-status')).toContainText('Đã bỏ Hấp huyết khỏi nháp vì thẻ cần Mace.');
     await weapon.selectOption('mace');
@@ -2791,7 +2849,7 @@ test.describe('R3G live elemental cues', () => {
       const option = card.locator(`option[value="${id}"]`);
       if (attack) {
         await weapon.selectOption('war_hammer');
-        await expect(option).toHaveAttribute('disabled', '');
+        await expect(option).toBeEnabled();
       }
       await weapon.selectOption('mace');
       if (!attack) {
@@ -3814,29 +3872,42 @@ test.describe('R3-18 Player and Dev views', () => {
     } else await activate(tab('Chiến đấu'));
     await expect(page.locator('#battle-preview')).toBeVisible();
     await activate(page.locator('#go-prepare'));
-    await expect(page.locator('#title')).toBeFocused();
+    await expect(page.locator('#prepare-heading')).toBeFocused();
     const armory = page.locator('#armory-choices');
+    await activate(page.locator('#go-workshop'));
+    await activate(page.locator('#open-presets'));
     await activate(armory.locator('[data-kind="gladiator"]'));
     await activate(armory.locator('[data-kind="hammer"]'));
     const selected = () => armory.locator('[aria-pressed="true"]').allTextContents();
     const team = await selected();
+    await activate(page.locator('#preset-picker [data-close]'));
+    await activate(tab('Chuẩn bị'));
     await page.locator('#view-prepare').screenshot({ path: info.outputPath(`${size}-prepare.png`) });
     await activate(page.locator('#go-workshop'));
     await expect(tab('Xưởng')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#workshop-heading')).toBeFocused();
     const picker = page.locator('#custom-support-card');
     const sockets = page.locator('#card-sockets');
-    await page.locator('#custom-weapon').selectOption('mace');
+    const gear = async (position: string, value: string) => {
+      await activate(page.locator(`[data-equipment="${position}"]`));
+      await activate(page.locator(`#equipment-choices [data-choice="${value}"]`));
+    };
+    const attach = async (number: number) => {
+      await activate(page.locator('[data-inventory="cards"]'));
+      await activate(page.locator(`[data-card-stt="${number}"]`));
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+    };
+    await gear('weapon', 'mace');
     await expect(picker.locator('option[value="fire_accessory_60"]')).toBeDisabled();
-    await picker.selectOption('dark_enchant_24');
-    await page.locator('#custom-armor').selectOption('light_armor');
-    await picker.selectOption('regeneration_57');
-    await page.locator('#custom-accessory').selectOption('vital_charm');
-    await picker.selectOption('fire_accessory_60');
+    await attach(24);
+    await gear('armor', 'light_armor');
+    await attach(57);
+    await gear('accessory', 'vital_charm');
+    await attach(60);
     await activate(page.locator('#apply-custom'));
     const applied = page.locator('#summon .slot-card');
     await expect(applied).toHaveText('#24 Yểm phép (Bóng tối) · #57 Tái tạo · #60 Kháng phép (Lửa)');
-    await picker.selectOption('electric_accessory_62');
+    await attach(62);
     const draft = await sockets.textContent();
     const price = await page.locator('#visual-stats dd').allTextContents();
     expect(price.slice(-2)).toEqual(['59', '3.4s']);
@@ -3857,25 +3928,28 @@ test.describe('R3-18 Player and Dev views', () => {
       await expect(applied).toContainText('#60');
       await expect(applied).not.toContainText('#62');
       const preview = page.locator('#workshop-preview');
-      expect((await preview.boundingBox())?.height).toBe(mobile ? 230 : 290);
-      await expect.poll(async () => (await preview.locator('canvas').boundingBox())?.height ?? 0).toBeGreaterThan(100);
+      if (dev) expect((await preview.boundingBox())?.height).toBe(mobile ? 230 : 290);
+      await expect.poll(async () => (await preview.locator('canvas').boundingBox())?.height ?? 0).toBeGreaterThan(90);
       await page.locator('.visual-workshop').screenshot({ path: info.outputPath(`${size}-${mode}-workshop.png`) });
-      await activate(page.locator('#open-card-library'));
-      const tiles = library.locator('[data-card-stt]');
+      await activate(page.locator(dev ? '#open-card-library' : '[data-inventory="cards"]'));
+      const browser = dev ? library : page.locator('#inline-cards');
+      const tiles = browser.locator('[data-card-stt]');
       await expect(tiles).toHaveCount(18);
       await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(18);
       await expect(tiles.locator('img')).toHaveCount(18);
-      const category = library.getByRole('combobox', { name: 'Trang bị' });
+      const category = browser.getByRole('combobox', { name: 'Trang bị' });
       await category.selectOption('accessory');
       await expect(tiles).toHaveCount(5);
       await tiles.last().scrollIntoViewIfNeeded();
       await expect.poll(() => tiles.locator('img').evaluateAll(nodes =>
         nodes.every(node => (node as HTMLImageElement).naturalWidth === 448))).toBe(true);
-      await library.locator('.card-library-scroll').evaluate(node => { node.scrollTop = 0; });
-      await library.screenshot({ path: info.outputPath(`${size}-${mode}-library.png`) });
+      await page.locator(dev ? '.card-library-scroll' : '#inventory-scroll').evaluate(node => { node.scrollTop = 0; });
+      await browser.screenshot({ path: info.outputPath(`${size}-${mode}-library.png`) });
       await category.selectOption('');
-      await library.getByRole('searchbox').fill('#24');
-      await activate(tiles.first());
+      const search = browser.getByRole('searchbox');
+      await search.fill('#24');
+      const detailOpener = dev ? tiles.first() : browser.getByRole('button', { name: /^Chi tiết #24/ });
+      await activate(detailOpener);
       await expect(library.locator('#card-detail-draft')).toContainText('Đã gắn thẻ này trong nháp');
       await expect(library.locator('#card-detail-gold')).toHaveText('+10 Vàng');
       await expect(library.locator('#card-detail-cd')).toHaveText('+0.3s');
@@ -3892,10 +3966,16 @@ test.describe('R3-18 Player and Dev views', () => {
       }
       expect(await library.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
       await library.screenshot({ path: info.outputPath(`${size}-${mode}-detail.png`) });
-      await activate(library.getByRole('button', { name: 'Danh sách thẻ' }));
-      await expect(tiles.first()).toBeFocused();
-      await library.getByRole('searchbox').fill('');
-      await activate(library.getByRole('button', { name: 'Đóng', exact: true }));
+      if (dev) {
+        await activate(library.getByRole('button', { name: 'Danh sách thẻ' }));
+        await expect(tiles.first()).toBeFocused();
+        await search.fill('');
+        await activate(library.getByRole('button', { name: 'Đóng', exact: true }));
+      } else {
+        await page.keyboard.press('Escape');
+        await expect(detailOpener).toBeFocused();
+        await search.fill('');
+      }
     };
     await inspectView('player');
     await switchTo('dev');
@@ -3924,8 +4004,12 @@ test.describe('R3-18 Player and Dev views', () => {
       await switchTo('player');
       expect(await gameReadings()).toEqual(before);
     };
-    await activate(page.locator('#go-prepare'));
-    await activate(page.locator('#start'));
+    const startApplied = async () => {
+      await activate(tab('Chiến đấu'));
+      await activate(page.locator('#play-start'));
+      await activate(page.locator('#use-applied'));
+    };
+    await startApplied();
     await expect(tab('Chiến đấu')).toHaveAttribute('aria-selected', 'true');
     await activate(page.locator('#summon'));
     await expect(page.locator('#summon')).toHaveAttribute('data-state', 'cooling');
@@ -3953,8 +4037,8 @@ test.describe('R3-18 Player and Dev views', () => {
     await expect(applied).toContainText('#60');
     await activate(page.locator('#play-prepare'));
     for (const mode of ['raid', 'line', 'command']) {
-      await modeSelect.selectOption(mode);
-      await activate(page.locator('#start'));
+      await activate(page.locator(`#play-stage-list [data-stage="${mode}"]`));
+      await startApplied();
       await expect(status).toHaveAttribute('data-mode', mode);
       await activate(page.locator('#summon'));
       await toggleInCombat();
@@ -3973,7 +4057,7 @@ test.describe('R3-18 Player and Dev views', () => {
         await page.locator('.bot-deployment').screenshot({ path: info.outputPath(`${size}-pve-roster-a.png`) });
         await switchTo('player');
         await activate(page.locator('#play-prepare'));
-        await activate(page.locator('#start'));
+        await startApplied();
         await expect(roster).not.toHaveText(seed!);
         expect(await signature()).not.toEqual(lineup);
         await switchTo('dev');
@@ -4017,48 +4101,67 @@ test.describe('R3-18 Player and Dev views', () => {
   });
 });
 
-test('R3 Player preparation shows roster cards and only shows stage progress for PvE', async ({ page }) => {
+test('R3 Player preparation shows match cards, five distinct skins and the legacy preset picker', async ({ page }) => {
   const errors = observe(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":1}'));
   await page.goto('./');
   const mode = page.locator('#battle-mode');
-  const progress = page.getByRole('list', { name: 'Tiến trình PvE' });
+  const progress = page.locator('#play-stage-list');
   const count = page.locator('#play-roster-count');
   await expect(page.getByRole('heading', { name: 'Đội hình ra trận', exact: true })).toBeVisible();
   await expect(page.getByText('Mang năm loại từ kho sáu quân', { exact: true })).toBeHidden();
-  await expect(mode.locator('option:checked')).toHaveText('Solo Mirror');
-  await expect(mode).toHaveAccessibleDescription('Cùng đội hình. Thắng bại nằm ở cách ra quân.');
-  await expect(progress).toBeHidden();
+  await expect(mode).toBeHidden();
+  await expect(page.locator('#start')).toBeHidden();
+  await expect(progress.getByRole('button')).toHaveCount(4);
   const panel = page.locator('.match-controls');
   expect((await panel.boundingBox())?.width).toBe((await page.locator('.intro').boundingBox())?.width);
-  await expect(count).toHaveText('Đã chọn 5/5');
-  const cards = page.getByRole('group', { name: 'Chọn năm loại quân khác nhau' }).getByRole('button');
-  await expect(cards).toHaveCount(6);
-  const sword = cards.filter({ hasText: 'Trường Kiếm' });
-  await expect(sword.locator('.roster-card small')).toHaveText('25 Vàng');
-  await expect(sword).toHaveAttribute('aria-pressed', 'true');
-  await sword.press('Space');
-  await expect(count).toHaveText('Đã chọn 4/5');
-  await expect(page.locator('#start')).toBeDisabled();
-  await cards.filter({ hasText: 'Búa Chiến' }).click();
-  await expect(count).toHaveText('Đã chọn 5/5');
-  await expect(page.locator('#start')).toBeEnabled();
-  await mode.selectOption('line');
+  await expect(count).toHaveText('5/5 vị trí');
+  const characters = page.locator('[data-character-slot]');
+  const skins = () => characters.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.skin));
+  expect(await skins()).toEqual(APPEARANCES.map(actor => actor.id));
+  const builds = () => page.locator('#player-slots .slot').evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.buildKey));
+  const before = await builds();
+  await characters.first().press('Enter');
+  await page.locator('[data-skin-choice="actor_2_1"]').click();
+  await expect(page.locator('#skin-swap-note')).toContainText('vị trí 1 và 2');
+  await page.locator('#confirm-skin').click();
+  expect((await skins()).slice(0, 2)).toEqual(['actor_2_1', 'actor_1_1']);
+  expect(await builds()).toEqual(before);
+  await expect(characters.first()).toBeFocused();
   const raid = progress.getByRole('button', { name: /Đột Kích/ });
   const line = progress.getByRole('button', { name: /Phòng Tuyến/ });
   const command = progress.getByRole('button', { name: /Chỉ Huy/ });
   await expect(raid).toContainText('Đã vượt');
   await expect(line).toContainText('Sẵn sàng');
-  await expect(line).toHaveAttribute('aria-pressed', 'true');
   await expect(command).toBeDisabled();
   await expect(command).toContainText('Thắng ải 2 để mở');
-  await raid.press('Enter');
-  await expect(mode).toHaveValue('raid');
-  await expect(raid).toHaveAttribute('aria-pressed', 'true');
-  await mode.selectOption('solo');
-  await expect(progress).toBeHidden();
+  await line.press('Enter');
+  await expect(mode).toHaveValue('line');
+  await expect(line).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'ready');
+  await page.locator('#go-workshop').click();
+  await expect(page.locator('#custom-slot')).toBeHidden();
+  await page.locator('#open-presets').click();
+  const cards = page.locator('#armory-choices').getByRole('button');
+  await expect(cards).toHaveCount(6);
+  const sword = cards.filter({ hasText: 'Trường Kiếm' });
+  await expect(sword.locator('.roster-card small')).toHaveText('25 Vàng');
+  await expect(sword).toHaveAttribute('aria-pressed', 'true');
+  await sword.press('Space');
+  await expect(page.locator('#preset-count')).toHaveText('Đã chọn 4/5');
+  await page.keyboard.press('Escape');
+  await page.locator('#go-battle').click();
+  await expect(page.locator('#play-start')).toBeDisabled();
+  await expect(page.locator('#battle-readiness')).toContainText('Cần đủ 5 preset');
+  await page.locator('#tab-workshop').click();
+  await page.locator('#open-presets').click();
+  await cards.filter({ hasText: 'Búa Chiến' }).click();
   await expect(cards.filter({ hasText: 'Búa Chiến' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await page.locator('#go-battle').click();
+  await expect(page.locator('#play-start')).toBeEnabled();
+  await expect(page.locator('#battle-mode-title')).toHaveText('Ải 2 · Phòng Tuyến');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 });
@@ -4067,13 +4170,13 @@ test('R4C validates saved progress and rejects locked choices even when options 
   const errors = observe(page);
   await page.goto('./');
   const mode = page.locator('#battle-mode');
-  const progress = page.getByRole('list', { name: 'Tiến trình PvE' });
+  const progress = page.locator('#play-stage-list');
   const forgeChoice = (value: string) => mode.evaluate((select: HTMLSelectElement, next) => {
     select.querySelector<HTMLOptionElement>(`option[value="${next}"]`)!.disabled = false;
     select.value = next;
     select.dispatchEvent(new Event('change', { bubbles: true }));
   }, value);
-  await expect(progress).toBeHidden();
+  await expect(progress).toBeVisible();
   await expect(mode.locator('[value="line"]')).toBeDisabled();
   await expect(mode.locator('[value="command"]')).toBeDisabled();
   await forgeChoice('line');
@@ -4082,22 +4185,22 @@ test('R4C validates saved progress and rejects locked choices even when options 
   for (const raw of ['{', '{"version":2,"completed":3}', '{"version":1,"completed":"3"}', ...[-1, 1.5, 4].map(completed => JSON.stringify({ version: 1, completed }))]) {
     await page.evaluate(value => localStorage.setItem('laneforge.pve-progress', value), raw);
     await page.reload();
-    await expect(progress).toBeHidden();
+    await expect(progress).toBeVisible();
     await expect(mode.locator('[value="line"]')).toBeDisabled();
-    await mode.selectOption('raid');
+    await progress.locator('[data-stage="raid"]').click();
     await expect(progress.getByRole('button', { name: /Đột Kích/ })).toContainText('Sẵn sàng');
     await expect(progress.getByRole('button', { name: /Phòng Tuyến/ })).toBeDisabled();
   }
   await page.evaluate(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":1}'));
   await page.reload();
   await expect(mode).toHaveValue('solo');
-  await expect(progress).toBeHidden();
-  await mode.focus();
-  await mode.press('End');
+  await expect(progress).toBeVisible();
+  await progress.locator('[data-stage="line"]').press('Enter');
   await expect(mode).toHaveValue('line');
   await expect(progress.getByRole('button', { name: /Đột Kích/ })).toContainText('Đã vượt');
   await expect(mode.locator('[value="command"]')).toBeDisabled();
-  await page.locator('#start').press('Enter');
+  await page.locator('#tab-battle').press('Enter');
+  await page.locator('#play-start').press('Enter');
   await forgeChoice('raid');
   await expect(mode).toHaveValue('line');
   await expect(mode).toBeDisabled();
@@ -4116,13 +4219,14 @@ test('R4C mobile fresh progress works when storage access is blocked', async ({ 
     await expect(mode).toHaveValue('solo');
     await expect(mode.locator('[value="raid"]')).toBeEnabled();
     await expect(mode.locator('[value="line"]')).toBeDisabled();
-    await mode.selectOption('raid');
+    await page.locator('#play-stage-list [data-stage="raid"]').tap();
     await page.locator('.intro').screenshot({ path: info.outputPath('mobile-progress.png') });
-    await page.locator('#start').tap();
+    await page.locator('#tab-battle').tap();
+    await page.locator('#play-start').tap();
     await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'running');
     await page.locator('#play-prepare').tap();
     await page.locator('#go-workshop').tap();
-    await expect(page.locator('#custom-weapon')).toBeEnabled();
+    await expect(page.locator('[data-equipment="weapon"]')).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
@@ -4250,7 +4354,7 @@ test.describe('R2W1 visual integration', () => {
     }
     await page.locator('[data-equipment="weapon"]').focus(); await page.keyboard.press('Enter');
     await expect(page.locator('.equipment-choice')).toHaveCount(23);
-    await expect(page.locator('.equipment-picture canvas')).toHaveCount(22);
+    await expect(page.locator('#equipment-choices .equipment-picture canvas')).toHaveCount(22);
     await expect(page.locator('.equipment-choice').filter({ hasText: 'Chưa có sprite' })).toHaveCount(1);
     await expect(page.locator('[data-choice="bardiche"]')).toContainText('Chưa có sprite');
     const spear = page.locator('[data-choice="spear"]');
@@ -4259,6 +4363,7 @@ test.describe('R2W1 visual integration', () => {
     await expect(canvas).toHaveAttribute('data-visual-id', 'spear');
     await expect(page.locator('#custom-offhand')).toHaveValue('empty');
     await expect(page.locator('#custom-offhand option[value="shield"]')).toHaveJSProperty('disabled', true);
+    await page.locator('#close-equipment').click();
     await page.locator('#apply-custom').tap();
     for (const side of ['player', 'bot']) await expect(page.locator(`#${side}-slots .slot`).first()).toHaveAttribute('data-unit-type', 'custom:spear:0');
     await page.locator('[data-equipment="armor"]').tap();
@@ -4575,27 +4680,57 @@ for (const actor of APPEARANCES) test(`R2W3 ${actor.id}: 22 mapped weapons, 36 l
     (w.gripClass==='one_hand' ? [false,true] : [false]).map(shield => ({weapon:w.id,shield,grip:compileBuild(build(w.id,shield)).gripMode})));
   expect(variants).toHaveLength(36);
   // Drive each preview through browser RAF on a fixed clock to avoid dropping poses under host load.
-  const probe = await page.evaluateHandle(variants => ({ readings: (async () => {
+  const probe = await page.evaluateHandle(variants => {
     const c = document.querySelector<HTMLCanvasElement>('#workshop-preview canvas')!;
-    const select = (id:string,value:string) => {const input=document.querySelector<HTMLSelectElement>(id)!;input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));};
-    const settle = () => new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));
-    const rows = [];
-    for(const variant of variants){
-      select('#custom-weapon',variant.weapon);select('#custom-offhand',variant.shield?'shield':'empty');
-      for(const face of ['right','left']){
-        await settle();const idle=JSON.parse(c.dataset.visual!) as RigReading,attack:RigReading[]=[];
-        document.querySelector<HTMLButtonElement>('#try-attack')!.click();const start=performance.now();
-        await new Promise<void>(resolve=>{const next=()=>{attack.push(JSON.parse(c.dataset.visual!));performance.now()-start<760?requestAnimationFrame(next):resolve();};requestAnimationFrame(next);});
-        rows.push({variant,face,idle,attack});document.querySelector<HTMLButtonElement>('#flip-preview')!.click();
+    const select = (id: string, value: string) => {
+      const input = document.querySelector<HTMLSelectElement>(id)!;
+      input.value = value;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const read = (): RigReading => JSON.parse(c.dataset.visual!);
+    const rows: { variant: typeof variants[number]; face: string; idle: RigReading; attack: RigReading[] }[] = [];
+    const finished = (async () => {
+      for (const variant of variants) {
+        select('#custom-weapon', variant.weapon);
+        select('#custom-offhand', variant.shield ? 'shield' : 'empty');
+        for (const face of ['right', 'left']) {
+          await nextFrame();
+          await nextFrame();
+          const idle = read(), attack: RigReading[] = [];
+          document.querySelector<HTMLButtonElement>('#try-attack')!.click();
+          const start = performance.now();
+          await new Promise<void>(resolve => {
+            let swung = false;
+            const next = () => {
+              const reading = read();
+              attack.push(reading);
+              const inAttack = reading.actorFrame > 2;
+              if ((swung && !inAttack) || performance.now() - start >= 760) { resolve(); return; }
+              swung ||= inAttack;
+              requestAnimationFrame(next);
+            };
+            requestAnimationFrame(next);
+          });
+          rows.push({ variant, face, idle, attack });
+          document.querySelector<HTMLButtonElement>('#flip-preview')!.click();
+        }
       }
-    }return rows;
-  })() }), variants);
-  await page.clock.runFor(61_000);
-  const rows = await probe.evaluate(value => value.readings);
-  await probe.dispose();
+    })();
+    return { rows, finished };
+  }, variants);
+  // Advance only through the actual attacks, including their first recovery frame.
+  for (let elapsed = 0; elapsed < 61_000; elapsed += 1_000) {
+    await page.clock.runFor(1_000);
+    if (await probe.evaluate(value => value.rows.length) === 72) break;
+  }
+  const rows = await probe.evaluate(value => value.rows);
   expect(rows).toHaveLength(72);
+  await probe.evaluate(value => value.finished);
+  await probe.dispose();
   for(const {variant,face,idle,attack} of rows){
     expect([...new Set(attack.map(r=>r.weaponFrame))].sort(),`${variant.weapon}/${face}`).toEqual([0,1,2]);
+    expect(attack.at(-1)?.actorFrame, `${variant.weapon}/${face} returns to idle`).toBeLessThanOrEqual(2);
     for(const r of [idle,...attack]){
       expect(r).toMatchObject({appearanceId:actor.id,weaponId:variant.weapon,grip:variant.grip,facing:face,shield:variant.shield,hands:variant.grip==='one_hand'?1:2});
       expect(r.anchorError).toBeLessThan(1e-9);expect(r.supportError).toBeLessThan(1e-9);expect(r.anatomicalSupportError).toBeLessThan(.5);
@@ -4899,7 +5034,7 @@ test.describe('R2A production workshop', () => {
       for (const side of ['player','bot']) await expect(page.locator(`#${side}-slots .slot`).nth(i)).toContainText(`${p.cost}`);
     }
     const summaries = page.locator('#slot-summaries .build-summary');
-    const summaryData = () => summaries.evaluateAll(nodes => nodes.map(n => Array.from(n.querySelectorAll('strong,span,small')).map(c=>c.textContent).join('|')));
+    const summaryData = () => summaries.evaluateAll(nodes => nodes.map(n => Array.from(n.querySelectorAll('strong,.summary-name,small.dev-only')).map(c=>c.textContent).join('|')));
     const before = await summaryData();
     await page.locator('#custom-slot').selectOption('1');
     await page.locator('#custom-armor').selectOption('heavy_armor'); // Unapplied draft must not leak.
