@@ -46,7 +46,7 @@ export interface WeaponCatalogRecord {
   readonly damageStyle: 'slash' | 'pierce' | 'blunt' | 'mixed' | 'ranged' | 'magic';
   readonly gripClass: GripClass;
   readonly animationFamily: AnimationFamily;
-  readonly implementationStatus: 'active_r2a' | 'active_r2b' | 'catalog_only';
+  readonly implementationStatus: 'active_r2a' | 'active_r2b' | 'active_full72' | 'catalog_only';
   readonly reviewStatus: 'PROPOSED' | 'OPEN_REVIEW';
 }
 export interface WeaponDefinition {
@@ -70,11 +70,11 @@ export const WEAPON_CATALOG: readonly WeaponCatalogRecord[] = Object.freeze([
   Object.freeze({"id":"spear","sourceIndex":1,"sourceName":"Spear – Thương","sourceDamageCategory":"Đâm/Chém","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Cán dài, có thể đâm và chém","proposedFamily":"polearm","damageStyle":"mixed","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"lance","sourceIndex":2,"sourceName":"Lance – Kỵ thương","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Thương chuyên dụng của kỵ binh, chuyên về đâm","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"catalog_only","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"pike","sourceIndex":3,"sourceName":"Pike – Trường thương","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Cán rất dài, nặng, chỉ dùng để đâm","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_r2b","reviewStatus":"PROPOSED"}),
-  Object.freeze({"id":"javelin","sourceIndex":4,"sourceName":"Javelin – Lao phóng","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Nhẹ, phù hợp để đâm và ném","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"catalog_only","reviewStatus":"PROPOSED"}),
+  Object.freeze({"id":"javelin","sourceIndex":4,"sourceName":"Javelin – Lao phóng","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Nhẹ, phù hợp để đâm và ném","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_full72","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"estoc","sourceIndex":5,"sourceName":"Estoc - Liễu kiếm","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí 1 tay","sourceNote":"Kiếm nhẹ, tốc đánh cao, chuyên dụng để đâm","proposedFamily":"one_hand_pierce","damageStyle":"pierce","gripClass":"one_hand","animationFamily":"one_hand_pierce","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"ji","sourceIndex":6,"sourceName":"Ji - Kích","sourceDamageCategory":"Đâm/Chém","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Giống như thương nhưng nặng hơn","proposedFamily":"polearm","damageStyle":"mixed","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"trident","sourceIndex":7,"sourceName":"Đinh Ba","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Cán dài, chỉ có thể đâm","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_r2b","reviewStatus":"PROPOSED"}),
-  Object.freeze({"id":"hook_spear","sourceIndex":8,"sourceName":"Lao móc","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Cán dài, chỉ có thể đâm, kèm hiệu ứng","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"catalog_only","reviewStatus":"PROPOSED"}),
+  Object.freeze({"id":"hook_spear","sourceIndex":8,"sourceName":"Lao móc","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Cán dài, chỉ có thể đâm, kèm hiệu ứng","proposedFamily":"polearm","damageStyle":"pierce","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_full72","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"stiletto","sourceIndex":9,"sourceName":"Stiletto - Dao đục","sourceDamageCategory":"Đâm","sourceAnimationGroup":"Vũ khí 1 tay","sourceNote":"Một loại dao chuyên dụng để đâm xuyên giáp","proposedFamily":"one_hand_pierce","damageStyle":"pierce","gripClass":"one_hand","animationFamily":"one_hand_pierce","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"club","sourceIndex":10,"sourceName":"Club – Chùy gỗ","sourceDamageCategory":"Đập","sourceAnimationGroup":"Vũ khí 1 tay","sourceNote":"Gậy, chuyên dùng để đập","proposedFamily":"one_hand_blunt","damageStyle":"blunt","gripClass":"one_hand","animationFamily":"one_hand_blunt","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"mace","sourceIndex":11,"sourceName":"Mace – Chùy chiến","sourceDamageCategory":"Đập","sourceAnimationGroup":"Vũ khí 1 tay","sourceNote":"Vũ khí dạng gậy, đầu có gờ hoặc cạnh nổi để tăng sát thương","proposedFamily":"one_hand_blunt","damageStyle":"blunt","gripClass":"one_hand","animationFamily":"one_hand_blunt","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
@@ -108,8 +108,8 @@ export const WEAPON_CATALOG: readonly WeaponCatalogRecord[] = Object.freeze([
   Object.freeze({"id":"wand","sourceIndex":39,"sourceName":"Đũa phép","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh cao hơn trượng, dame aoe nhưng cả tầm lẫn dame đều bé hơn","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
   Object.freeze({"id":"totem","sourceIndex":40,"sourceName":"Bùa chú/ Vật tổ","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh cao, dame trung bình nhưng đơn mục tiêu.","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
   Object.freeze({"id":"orb","sourceIndex":41,"sourceName":"Cầu phép","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, có khả năng hồi máu aoe cho đồng minh nhưng tốc độ chậm và hồi ít","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
-  Object.freeze({"id":"spirit","sourceIndex":42,"sourceName":"Tinh Linh","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, có khả năng hồi máu đơn mục tiêu cho đồng minh nhưng tốc độ trung bình và hồi nhiều","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
-  Object.freeze({"id":"spellbook","sourceIndex":43,"sourceName":"Sách phép","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh chậm, dame to nhưng đơn mục tiêu.","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
+  Object.freeze({"id":"spirit","sourceIndex":42,"sourceName":"Tinh Linh","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, có khả năng hồi máu đơn mục tiêu cho đồng minh nhưng tốc độ trung bình và hồi nhiều","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"active_full72","reviewStatus":"OPEN_REVIEW"}),
+  Object.freeze({"id":"spellbook","sourceIndex":43,"sourceName":"Sách phép","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh chậm, dame to nhưng đơn mục tiêu.","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"active_full72","reviewStatus":"OPEN_REVIEW"}),
 ]);
 
 // TEMP_R2A: experimental per-weapon values; shared melee rules, no source passives.
@@ -143,7 +143,23 @@ export const TEMP_R2B_WEAPONS: readonly WeaponDefinition[] = Object.freeze([
   Object.freeze({ id: 'nodachi', animationFamily: 'two_hand_heavy', gripClass: 'two_hand', canTwoHandGrip: false, damagePhysicalWeapon: 27, windup: .6, attackInterval: 1.35, attackRange: 52, cost: 32, cooldown: 3.8, mark: 'ND', assetPlaceholder: 'family:two_hand_heavy', behavior: SINGLE_TARGET, roleNote: 'Tầm dài hơn Longsword · ra đòn chậm, giá cao hơn' }),
 ]);
 // Keep the source order for consumers; provenance stays on each catalogue record.
+export const TEMP_R3_FULL72_WEAPONS: readonly WeaponDefinition[] = Object.freeze([
+  Object.freeze({ id: 'javelin', animationFamily: 'polearm', gripClass: 'polearm_two_hand', canTwoHandGrip: false,
+    damagePhysicalWeapon: 21, attackInterval: 1.4, windup: .42, attackRange: 78, cost: 22, cooldown: 3,
+    mark: 'LP', assetPlaceholder: 'family:polearm', behavior: SINGLE_TARGET, roleNote: 'Ném lao, sau đó đánh tay không nếu chưa thu hồi' }),
+  Object.freeze({ id: 'hook_spear', animationFamily: 'polearm', gripClass: 'polearm_two_hand', canTwoHandGrip: false,
+    damagePhysicalWeapon: 15, attackInterval: 1.2, windup: .32, attackRange: 48, cost: 24, cooldown: 2.9,
+    mark: 'LM', assetPlaceholder: 'family:polearm', behavior: SINGLE_TARGET, roleNote: 'Đâm móc, có thể tháo Khiên' }),
+  Object.freeze({ id: 'spellbook', animationFamily: 'magic', gripClass: 'two_hand', canTwoHandGrip: false,
+    damagePhysicalWeapon: 21, attackInterval: 1.7, windup: .58, attackRange: 96, cost: 32, cooldown: 3.7,
+    mark: 'SP', assetPlaceholder: 'family:magic', behavior: SINGLE_TARGET, roleNote: 'Phép đơn mục tiêu có thời gian bay' }),
+  Object.freeze({ id: 'spirit', animationFamily: 'magic', gripClass: 'two_hand', canTwoHandGrip: false,
+    damagePhysicalWeapon: 0, attackInterval: 1.55, windup: .25, attackRange: 88, cost: 24, cooldown: 3,
+    mark: 'TL', assetPlaceholder: 'family:magic', behavior: SUPPORT_RETREAT, roleNote: 'Hồi HP đồng minh, tự giữ sau tuyến' }),
+]);
+const meleeWeapons = [...TEMP_R2A_WEAPONS, ...TEMP_R2B_WEAPONS];
 export const ACTIVE_WEAPONS: readonly WeaponDefinition[] = Object.freeze(WEAPON_CATALOG.flatMap(record => {
-  const weapon = [...TEMP_R2A_WEAPONS, ...TEMP_R2B_WEAPONS].find(item => item.id === record.id);
+  const weapon = meleeWeapons.find(item => item.id === record.id);
   return weapon ? [weapon] : [];
 }));
+export const BUILD_WEAPONS = Object.freeze([...ACTIVE_WEAPONS, ...TEMP_R3_FULL72_WEAPONS]);

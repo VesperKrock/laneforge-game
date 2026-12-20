@@ -5,6 +5,7 @@ import type { AppearanceId } from './Appearance';
 import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig, visualPose } from './WeaponVisual';
 import type { ElementalTint, VisualGrip } from './WeaponVisual';
 import { ELEMENT_LABEL, TEMP_R3A } from './UnitBuild';
+import { droppedWeapon } from './Full72Combat';
 
 const DRAW_Y = { sword: 0, axe: -6, shield: 6, gladiator: -12, spear: -18, hammer: 12 } as const;
 const PRESET_VISUALS = {
@@ -43,6 +44,7 @@ function elementalTint(unit: Unit, elapsed: number): ElementalTint | undefined {
 }
 
 function cueStyle(effect: CardEffect): { label: string; color: string } {
+  if (effect.kind === 'technique') return { label: effect.label, color: '#f3d783' };
   if ('element' in effect) {
     const element = ELEMENT_LABEL[effect.element];
     const color = ELEMENT_CUE[effect.element].text;
@@ -145,6 +147,11 @@ export class BattleScene extends Phaser.Scene {
     g.lineStyle(2, 0x87977c, 0.28).lineBetween(480, 224, 480, 300);
     this.base(DEMO.playerBaseX, 0x69ceb5, this.battle.playerHp / DEMO.baseHp);
     this.base(DEMO.enemyBaseX, 0xe88a72, this.battle.enemyHp / DEMO.baseHp);
+    for (const shot of this.battle.projectiles) {
+      g.fillStyle(shot.mode === 'heal' ? 0xa2f8c5 : shot.mode === 'magic' ? 0xcb9cff : 0xf1d196);
+      if (shot.mode === 'magic' || shot.mode === 'heal') g.fillCircle(shot.x, 240, 5);
+      else g.fillEllipse(shot.x, 240, 18, 4);
+    }
 
     const livingIds = new Set(this.battle.units.map(unit => unit.id));
     if (this.battle.cardEffects.round !== this.seenEffects?.round) this.poseClocks.clear();
@@ -165,7 +172,13 @@ export class BattleScene extends Phaser.Scene {
       const poseTime = this.poseTime(unit);
       const bob = Math.sin(poseTime * 10 + unit.id) * 1.5 + offset;
       const status = elementalTint(unit, this.battle.elapsed);
+      const holding = !droppedWeapon(unit, this.battle.elapsed);
       g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
+      if (unit.r3?.mounted) g.lineStyle(2, 0xd6bf80, .8).strokeEllipse(unit.x, 277, 36, 11);
+      if (unit.r3?.summonKind) g.fillStyle(0xe1ca80).fillTriangle(unit.x - 4, 253, unit.x + 4, 253, unit.x, 247);
+      if ((unit.r3?.temporaryHp ?? 0) > 0) g.lineStyle(1, 0xeed78e, .7).strokeCircle(unit.x, 261 + bob, 20);
+      if (status !== 'freeze' && (unit.r3?.stunnedUntil ?? 0) > this.battle.elapsed)
+        g.fillStyle(0xf0d784).fillCircle(unit.x, 249 + bob, 3);
       if (visualIds.has(unit.id)) {
         const visual = unit.profile ?? PRESET_VISUALS[unit.kind];
         const { weaponId, gripMode } = visual;
@@ -184,6 +197,7 @@ export class BattleScene extends Phaser.Scene {
         const pose = visualPose(weaponId, gripMode, poseTime * 1000, frame, false, appearanceId);
         rig.root.setPosition(unit.x, 280 + offset);
         rig.setPose(weaponId, gripMode, pose, friendly ? 'right' : 'left', showShield, unit.side, appearanceId, unit.profile?.build.equipment, status);
+        rig.setWeaponHeld(holding);
       } else if (unit.profile) {
         const tint = status ? FALLBACK_TINT[status] : undefined;
         const bodyColor = unit.flash > 0 ? 0xffefc6 : color;
@@ -194,10 +208,12 @@ export class BattleScene extends Phaser.Scene {
         const reach = unit.flash > 0 ? unit.attackRange : Math.min(unit.attackRange, 24);
         const tipX = unit.x + direction * reach;
         const thrust = family === 'polearm' || family === 'one_hand_pierce';
-        g.lineStyle(family === 'two_hand_heavy' ? 5 : 2, 0xf8dfaa);
-        g.lineBetween(unit.x + direction * 7, 257 + bob, tipX, (thrust ? 253 : 231) + bob);
-        if (family === 'one_hand_blunt') g.fillStyle(0xd6c9a8).fillRect(tipX - 7, 227 + bob, 14, 10);
-        if (family === 'polearm') g.fillStyle(0xf8dfaa).fillTriangle(tipX, 253 + bob, tipX - direction * 8, 249 + bob, tipX - direction * 8, 257 + bob);
+        if (holding) {
+          g.lineStyle(family === 'two_hand_heavy' ? 5 : 2, 0xf8dfaa);
+          g.lineBetween(unit.x + direction * 7, 257 + bob, tipX, (thrust ? 253 : 231) + bob);
+          if (family === 'one_hand_blunt') g.fillStyle(0xd6c9a8).fillRect(tipX - 7, 227 + bob, 14, 10);
+          if (family === 'polearm') g.fillStyle(0xf8dfaa).fillTriangle(tipX, 253 + bob, tipX - direction * 8, 249 + bob, tipX - direction * 8, 257 + bob);
+        }
         if ((unit.shieldHp ?? 0) > 0) g.fillStyle(0x94cbee).fillRoundedRect(unit.x - direction * 13 - 5, 248 + bob, 10, 23, 3);
       }
       if (!unit.profile && unit.kind === 'hammer' && unit.flash > 0) {

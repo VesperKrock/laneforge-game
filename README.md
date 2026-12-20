@@ -3,7 +3,15 @@ A 2D lane-based strategy game featuring weapon classes, spell cards, and tactica
 
 LaneForge là game chiến thuật/thủ thành 2D trên một chiến tuyến ngang: chuẩn bị năm slot, chọn thời điểm triệu hồi bằng Vàng + Cooldown, để đơn vị tự tiến và giao chiến.
 
-## Bản thử local R1D — combat và kho quân 5/6
+## R3 FULL72 Preview
+
+Bản playtest có 72 thẻ, gồm 18 thẻ có artwork và 54 thẻ dùng icon dự phòng. `BALANCE_HOLD` còn hiệu lực. #57 Tái tạo giữ phụ phí +8 Vàng và Thermal Shock tắt mặc định. [Chơi trên GitHub Pages](https://vesperkrock.github.io/laneforge-game/) · [Luật thẻ](docs/SPELL_CARDS.md)
+
+1. Trong **Chuẩn bị**, chọn Solo Mirror hoặc một ải PvE đã mở rồi dùng **Mở Xưởng**.
+2. Trong **Xưởng**, chọn một trong năm slot. Chọn trang bị, chọn **Thẻ hỗ trợ** rồi lọc **Nhân vật lõi** để gắn thẻ Lõi. Hạng từng món quyết định số ô. Bấm **Áp dụng build** để đưa nháp vào đội hình.
+3. Chọn **Ra trận** rồi **Bắt đầu trận**. Triệu hồi khi đủ Vàng và đã hết CD. **Chơi lại** giữ build đã áp dụng và giữ seed của ải PvE. Chế độ **Phân tích** hiển thị đội Bot và số liệu chi tiết.
+
+## Lịch sử R1D — combat và kho quân 5/6
 
 Phaser 3 + TypeScript + Vite, kế thừa R1C đã công bố tại `da7d13c46f550b5a66576253f47323260ac8deef`. Chọn **năm loại khác nhau từ kho sáu quân** trước trận: Trường Kiếm / Rìu / Khiên / Kiếm Giác Đấu / Giáo / Búa Chiến. Mặc định vẫn năm loại cũ; Bot mang cùng bộ đã chọn. Mỗi bên **100 Vàng ban đầu, +5/giây, trần 125, năm CD riêng và nhà 240 HP**, cùng giá và validator.
 
@@ -22,7 +30,7 @@ npm install --ignore-scripts
 npm run dev
 ```
 
-Mở `http://127.0.0.1:5173/laneforge-game/`. Trong kho, bỏ một quân rồi chọn Búa nếu muốn; phải đủ năm mới **Bắt đầu**. Triệu hồi bằng năm nút PLAYER, quan sát Bot phía trên. Đội hình khóa trong trận; **Chơi lại** reset và giữ năm loại, **Về chuẩn bị** reset về chờ để đổi. Thử Khiên → Búa → Giáo → Trường Kiếm → Rìu với deck bỏ Giác Đấu, rồi tiếp viện theo tình hình. Không triệu hồi sẽ thua. Ẩn tab dừng local, không mô phỏng bù. Chưa QA thiết bị thật hoặc xác thực PvP.
+Mở `http://127.0.0.1:5173/laneforge-game/` và theo các bước R3 FULL72 ở trên. Đội hình khóa trong trận. **Về chuẩn bị** đưa trận về trạng thái chờ để đổi đội hình.
 
 ```sh
 npm run build
@@ -53,9 +61,7 @@ Scanner nội bộ kiểm tra allowlist, tracked/staged/untracked candidates, ig
 
 ## GitHub Pages
 
-URL R1C đã công bố và kiểm chứng: **https://vesperkrock.github.io/laneforge-game/** tại `da7d13c46f550b5a66576253f47323260ac8deef`. R1D chỉ local; build/browser PASS không có nghĩa Pages đã cập nhật.
-
-Workflow `.github/workflows/deploy-pages.yml` chạy khi push `main` hoặc chạy thủ công, cài lockfile, build, security gate rồi upload **chỉ dist/**. Action pin SHA, checkout không giữ credentials; Pages source là GitHub Actions. R1D không sửa dependency/workflow/settings. Cần Owner duyệt manifest R1D riêng trước stage/commit/push/deploy; sau publish mới kiểm tra lại Actions/site.
+Workflow `.github/workflows/deploy-pages.yml` chạy khi push `main` hoặc chạy thủ công. Workflow cài dependency từ lockfile, build, chạy Security Gate rồi tải `dist/` lên GitHub Pages. [Trang chơi](https://vesperkrock.github.io/laneforge-game/) · [Lịch sử triển khai](https://github.com/VesperKrock/laneforge-game/actions/workflows/deploy-pages.yml)
 
 Hướng dẫn nền tảng: [Vite project Pages/base path](https://vite.dev/guide/static-deploy.html#github-pages), [GitHub custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages), [Node LTS](https://nodejs.org/en/about/previous-releases).
 

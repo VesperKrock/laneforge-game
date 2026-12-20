@@ -15,6 +15,7 @@ const publicFiles = [
   'src/game/WeaponCatalog.ts', 'src/game/UnitBuild.ts',
   'src/game/WeaponVisual.ts', 'src/game/WorkshopScene.ts',
   'src/game/Appearance.ts', 'src/game/CharacterVisual.ts',
+  'src/game/Full72Cards.ts', 'src/game/Full72Combat.ts', 'src/game/Full72Army.ts',
   'tests/modular.spec.ts', 'docs/R2A_REVIEW.md',
   'scripts/security-gate.mjs', 'tests/smoke.spec.ts',
 ];

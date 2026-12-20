@@ -4,6 +4,12 @@ import type { CardSockets, CompiledUnitProfile, Element, UnitBuild } from './Uni
 import type { AppearanceId } from './Appearance';
 import { compileCombatBehavior, SINGLE_TARGET } from './WeaponCatalog';
 import type { CombatBehavior } from './WeaponCatalog';
+import { absoluteWard, applyTechniqueStatus, broadStatusResistance, buildMainStrike, cleanseTechnique, combatHp,
+  droppedWeapon, factionTechnique, full72Stats, hasTechnique, needsCleanse, nonAttacking, physicalTechniqueDamage,
+  rollTechnique, throwingWeapon, tickPoison } from './Full72Combat';
+import type { Full72State, MinionKind } from './Full72Combat';
+import { gainKillCredit, guardianFor, tickArmy, tryRevive, updateArmyAuras } from './Full72Army';
+import { TEMP_R3_FULL72 } from './Full72Cards';
 
 // Shared rules; all combat values remain provisional, not locked balance.
 export const DEMO = Object.freeze({
@@ -130,6 +136,7 @@ type Control = 'root' | 'stun' | 'freeze';
 const CONTROL_FIELDS = { root: 'rootedUntil', stun: 'paralyzedUntil', freeze: 'frozenUntil' } as const;
 export type CardEffect = Readonly<{ kind: BodyHeal; unitId: number; side: Side; amount: number }
   | { kind: 'shockwave'; unitId: number; side: Side; targetId: number; x: number; secondaryCount: number }
+  | { kind: 'technique'; unitId: number; side: Side; x: number; label: string }
   | (ElementalImpact & ({ kind: 'elemental-hit' | 'burn'; amount: number }
     | { kind: 'freeze' | 'paralysis' | 'curse'; duration: number }
     | { kind: 'thermal-shock'; amount: number; barrierDamage: number }
@@ -168,6 +175,7 @@ export interface Unit {
   frozenUntil?: number;
   paralyzedUntil?: number;
   cursedUntil?: number;
+  r3?: Full72State;
 }
 
 // Adapt legacy presets once, leaving their profiles and serialized battle traces unchanged.
@@ -176,7 +184,8 @@ const presetSupport = compileCombatBehavior({ kind: 'support_retreat', retreatSp
 const presetSplash = compileCombatBehavior({ kind: 'splash', ...TEMP_R1D.splash });
 const behaviorOf = (unit: Pick<Unit, 'kind' | 'profile'>): CombatBehavior => unit.profile?.behavior
   ?? (unit.kind === 'spear' ? presetSupport : unit.kind === 'hammer' ? presetSplash : SINGLE_TARGET);
-const isSupport = (unit: Unit) => behaviorOf(unit).kind === 'support_retreat';
+const isSupport = (unit: Unit) => behaviorOf(unit).kind === 'support_retreat' || nonAttacking(unit);
+const armorPools = (unit: Unit) => (unit.shieldHp ?? 0) + (unit.r3?.temporaryHp ?? 0) + (unit.r3?.mountHp ?? 0);
 function damageOutcome(target: Unit, damage: number) {
   const barrier = target.shieldHp ?? 0;
   let barrierCost = 0;
@@ -187,7 +196,11 @@ function damageOutcome(target: Unit, damage: number) {
     barrierCost = Math.ceil(covered * damagePercent / 100);
     damage -= covered;
   }
-  return { hp: Math.max(0, target.hp - damage), shieldHp: barrier - barrierCost };
+  const ward = target.r3?.temporaryHp ?? 0, mount = target.r3?.mountHp ?? 0;
+  const absorbedWard = Math.min(ward, damage);
+  const absorbedMount = Math.min(mount, damage - absorbedWard);
+  return { hp: Math.max(0, target.hp - damage + absorbedWard + absorbedMount), shieldHp: barrier - barrierCost,
+    wardHp: ward - absorbedWard, mountHp: mount - absorbedMount };
 }
 
 function applyDamage(target: Unit, damage: number): void {
@@ -195,6 +208,11 @@ function applyDamage(target: Unit, damage: number): void {
   if (target.profile && (target.shieldHp ?? 0) > 0) {
     target.shieldHp = outcome.shieldHp;
     if (outcome.shieldHp === 0) target.speed = target.profile.speed + TEMP_R2BAL1.brokenShieldSpeedBonus;
+  }
+  if (target.r3?.temporaryHp !== undefined) target.r3.temporaryHp = outcome.wardHp;
+  if (target.r3?.mountHp !== undefined) {
+    target.r3.mountHp = outcome.mountHp;
+    target.r3.mounted = outcome.mountHp > 0;
   }
   target.hp = outcome.hp;
 }
@@ -219,9 +237,12 @@ export const cappedResistance = (sources: readonly number[]): number =>
   Math.min(RESISTANCE_CAP, sources.reduce((sum, value) => sum + value, 0));
 
 function resistanceFor(target: Unit, element: Element) {
-  const matching = profileCards(target.profile).filter(card => 'damageReduction' in card).filter(card => card.element === element);
-  return { damageReduction: cappedResistance(matching.map(card => card.damageReduction)),
-    chanceReduction: cappedResistance(matching.map(card => card.chanceReduction)) };
+  const cards = profileCards(target.profile);
+  const matching = cards.filter(card => 'damageReduction' in card).filter(card => card.element === element);
+  const damageReduction = cappedResistance(matching.map(card => card.damageReduction));
+  const bonus = cards.find(card => 'damageResistanceBonusPercent' in card)?.damageResistanceBonusPercent ?? 0;
+  return { damageReduction: Math.min(RESISTANCE_CAP, damageReduction * (1 + bonus / 100)),
+    chanceReduction: cappedResistance([...matching.map(card => card.chanceReduction), broadStatusResistance(target) * 100]) };
 }
 
 const reducedElementalDamage = (amount: number, reduction: number): number => centiHp(amount * (100 - reduction) / 100);
@@ -260,7 +281,7 @@ function tickBurn(unit: Unit, now: number, effects: CardEffect[]): void {
   }
   stacks.length = write;
   if (!write) delete unit.burn;
-  if (damage > 0) {
+  if (damage > 0 && !absoluteWard(unit, now)) {
     const actual = centiHp(Math.min(unit.hp, damage));
     unit.hp = centiHp(unit.hp - actual);
     if (actual > 0) addCardEffect(effects, { ...impact(unit, 'fire'), kind: 'burn', amount: actual });
@@ -319,7 +340,16 @@ type Attack = {
   splash: Unit[];
   splashDamage: number;
   cards: readonly CardEntry[];
+  mode?: 'throw' | 'blade' | 'magic' | 'heal' | 'bare';
 };
+type Projectile = { attack: Attack; from: number; launch: number; arrives: number; launched: boolean };
+
+const actionUntil = (unit: Unit) => longestControl(longestControl(unit.frozenUntil, unit.paralyzedUntil), unit.r3?.stunnedUntil);
+function techniqueCue(effects: CardEffect[], unit: Unit, label: string) {
+  addCardEffect(effects, { kind: 'technique', unitId: unit.id, side: unit.side, x: unit.x, label });
+}
+const enchantKinds = (unit: Unit) => new Set(profileCards(unit.profile)
+  .flatMap(card => 'element' in card && !('damageReduction' in card) ? [card.element] : [])).size;
 
 type ElementalHit = ElementalDamage & {
   unit: Unit;
@@ -372,13 +402,14 @@ function planThermal(hits: readonly ElementalHit[], rawDamage: ReadonlyMap<Unit,
 }
 
 function healFromDamage(attacks: readonly Attack[], rawDamage: ReadonlyMap<Unit, number>,
-  bodyBeforeHit: ReadonlyMap<Unit, number>, thermal: ReadonlyMap<Unit, ThermalReaction> | undefined, now: number, effects: CardEffect[]): void {
+  bodyBeforeHit: ReadonlyMap<Unit, number>, thermal: ReadonlyMap<Unit, ThermalReaction> | undefined, now: number, effects: CardEffect[],
+  bodyAfterNormal: ReadonlyMap<Unit, number>): void {
   const credited = new Map<Unit, { damage: number; percent: number }>();
   // Attacks are already ordered by ID. The denominator includes non-card hits and splash.
   for (const { unit, target, primaryDamage, cards } of attacks) {
     const card = cards.find(card => card.kind === 'lifesteal');
     if (!target || target.side === unit.side || unit.hp <= 0 || !card) continue;
-    const bodyLoss = bodyBeforeHit.get(target)! - (thermal?.get(target)?.direct.hp ?? target.hp);
+    const bodyLoss = bodyBeforeHit.get(target)! - (thermal?.get(target)?.direct.hp ?? bodyAfterNormal.get(target) ?? target.hp);
     if (bodyLoss <= 0 || primaryDamage <= 0) continue;
     const share = bodyLoss * primaryDamage / rawDamage.get(target)!;
     credited.set(unit, { damage: (credited.get(unit)?.damage ?? 0) + share, percent: card.definition.lifestealPercent });
@@ -500,6 +531,17 @@ export class Battle {
   botChoice: { slot: number; reason: string; at: number } | undefined;
   private nextId = 0;
   #elementSpawns = { friendly: 0, enemy: 0 };
+  #techniqueSpawns = { friendly: 0, enemy: 0 };
+  #projectiles: Projectile[] = [];
+  get projectiles() {
+    return this.#projectiles.filter(({ attack, launched }) => attack.target && launched).map(({ attack, from, launch, arrives }) => ({
+      x: from + (attack.target!.x - from) * Math.min(1, (this.elapsed - launch) / (arrives - launch)),
+      mode: attack.mode,
+    }));
+  }
+  #full72Round = false;
+  #goldLimit: number = DEMO.maxGold;
+  get goldLimit() { return this.#goldLimit; }
   // Rendering can look up the slot without adding cosmetic fields to combat snapshots.
   #summonSlots = new WeakMap<Unit, number>();
   getSummonSlot(unit: Unit): number | undefined { return this.#summonSlots.get(unit); }
@@ -524,6 +566,12 @@ export class Battle {
     this.units = [];
     this.nextId = 0;
     this.#elementSpawns = { friendly: 0, enemy: 0 };
+    this.#techniqueSpawns = { friendly: 0, enemy: 0 };
+    this.#projectiles = [];
+    this.#full72Round = this.loadout.some((_, slot) => profileCards(this.getCustomProfile(slot))
+      .some(card => findSupportCard(card.id)?.kind === 'technique'));
+    this.#goldLimit = Math.max(DEMO.maxGold, ...this.loadout.flatMap((_, slot) =>
+      [this.getSideSlotProfile('friendly', slot).cost, this.getSideSlotProfile('enemy', slot).cost]));
     this.botDecisionIn = TEMP_R1C.botDecisionSeconds;
     this.botChoice = undefined;
     this.#commanderBankDeadline = undefined;
@@ -555,14 +603,33 @@ export class Battle {
     const dt = Math.min(seconds, MAX_STEP_SECONDS);
     this.elapsed += dt;
     const effects: CardEffect[] = [];
+    const advanced = this.#full72Round || this.units.some(unit => unit.r3) || this.#projectiles.length > 0;
     for (const side of ['friendly', 'enemy'] as const) {
-      this.gold[side] = Math.min(DEMO.maxGold, this.gold[side] + DEMO.goldPerSecond * dt);
+      this.gold[side] = Math.min(this.#goldLimit, this.gold[side] + DEMO.goldPerSecond * dt);
       this.cooldowns[side] = this.cooldowns[side].map(cooldown => Math.max(0, cooldown - dt));
+    }
+    if (advanced) {
+      tickArmy(this.units, this.elapsed, unit => this.techniqueState(unit), {
+        spawn: (owner, kind) => this.spawnMinion(owner, kind, effects),
+        heal: (unit, amount) => restoreBodyHp(unit, amount, 'immediate-heal', this.elapsed, effects),
+        cue: (unit, label) => techniqueCue(effects, unit, label),
+      });
+      updateArmyAuras(this.units, this.elapsed, unit => this.techniqueState(unit));
     }
     for (const unit of this.units) {
       tickBurn(unit, this.elapsed, effects);
+      const poisonSources = unit.r3?.poison?.filter(stack => stack.next <= this.elapsed + EPSILON && stack.ticks > 0);
+      const poison = tickPoison(unit, this.elapsed);
+      if (poison > 0) {
+        unit.hp = combatHp(unit.hp - poison);
+        techniqueCue(effects, unit, `Độc −${poison}`);
+        if (unit.hp === 0 && poisonSources?.length) {
+          const source = this.units.find(other => other.id === Math.min(...poisonSources.map(stack => stack.sourceId)));
+          if (source) gainKillCredit(source, unit, this.elapsed);
+        }
+      }
       if (unit.hp <= 0) continue;
-      const until = longestControl(unit.frozenUntil, unit.paralyzedUntil);
+      const until = actionUntil(unit);
       const actionTime = timeAfterStatus(until, this.elapsed, dt);
       unit.attackIn -= actionTime;
       unit.flash = Math.max(0, unit.flash - actionTime);
@@ -572,7 +639,7 @@ export class Battle {
     for (const support of [true, false]) {
       const moves = this.units.filter(unit => unit.hp > 0 && isSupport(unit) === support)
         .map(unit => {
-          const until = longestControl(longestControl(unit.frozenUntil, unit.paralyzedUntil), unit.rootedUntil);
+          const until = longestControl(actionUntil(unit), unit.rootedUntil);
           const time = timeAfterStatus(until, this.elapsed, dt);
           return { unit, x: time > 0 ? this.nextX(unit, time) : unit.x };
         });
@@ -581,10 +648,24 @@ export class Battle {
     }
     // Select every hit before applying damage: a same-tick lethal hit cannot cancel a reply.
     const attacks: Attack[] = [];
+    this.#projectiles = this.#projectiles.filter(shot => {
+      if (!shot.launched && shot.launch <= this.elapsed + EPSILON) {
+        if (shot.attack.unit.hp <= 0) return false;
+        shot.launched = true;
+      }
+      if (shot.arrives > this.elapsed + EPSILON) return true;
+      if ((shot.attack.target?.hp ?? 0) > 0) attacks.push(shot.attack);
+      return false;
+    });
+    const paidHealth: Unit[] = [];
     for (const unit of [...this.units].sort((a, b) => a.id - b.id)) {
-      if (unit.hp <= 0 || timeAfterStatus(longestControl(unit.frozenUntil, unit.paralyzedUntil), this.elapsed, dt) === 0) continue;
-      const { target, distance } = this.targetAhead(unit);
-      if (distance > unit.attackRange + EPSILON) {
+      if (unit.hp <= 0 || nonAttacking(unit) || timeAfterStatus(actionUntil(unit), this.elapsed, dt) === 0) continue;
+      const healing = unit.profile?.weaponId === 'spirit';
+      const stats = unit.r3 ? full72Stats(unit, this.elapsed) : undefined;
+      const targetInfo = healing ? this.healTarget(unit) : this.attackTarget(unit, stats?.range ?? unit.attackRange);
+      const { target, distance } = targetInfo;
+      if (healing && !target) continue;
+      if (distance > (stats?.range ?? unit.attackRange) + EPSILON) {
         unit.engaged = false;
         unit.attackIn = Math.max(0, unit.attackIn); // Preserve unexpired repeat CD, never bank readiness.
         continue;
@@ -599,40 +680,103 @@ export class Battle {
       }
       if (unit.attackIn <= EPSILON) {
         // Heavy swings must never repeat earlier than their interval, including across re-engagements.
-        unit.attackIn = unit.profile || unit.kind === 'axe' || unit.kind === 'hammer'
-          ? unit.attackInterval : unit.attackIn + unit.attackInterval;
+        unit.attackIn = stats || unit.profile || unit.kind === 'axe' || unit.kind === 'hammer'
+          ? unit.attackInterval / (stats?.attackMultiplier ?? 1) : unit.attackIn + unit.attackInterval;
         unit.flash = 0.15;
         const behavior = behaviorOf(unit);
         const cards = profileCards(unit.profile).map(card => findSupportCard(card.id)!);
         const cardSplash = cards.find(card => card.kind === 'shockwave')?.definition.splash;
-        const radius = cardSplash?.radius ?? (behavior.kind === 'splash' ? behavior.radius + EPSILON : undefined);
+        const evolved = hasTechnique(unit, 19) && enchantKinds(unit) >= 3;
+        const radius = cardSplash?.radius ?? (behavior.kind === 'splash' ? behavior.radius + EPSILON : evolved ? 36 : undefined);
         const splash = radius !== undefined && target ? this.units
           .filter(other => other !== target && other.side !== unit.side && other.hp > 0
             && Math.abs(other.x - target.x) <= radius)
           .sort((a, b) => Math.abs(a.x - target.x) - Math.abs(b.x - target.x) || a.id - b.id) : [];
         const splashDamage = cardSplash?.damage ?? (behavior.kind === 'splash' ? behavior.damage : 0);
-        attacks.push({ unit, target, primaryDamage: unit.damage, splash, splashDamage, cards });
+        const mode = healing ? 'heal' : unit.profile?.weaponId === 'spellbook' ? 'magic'
+          : droppedWeapon(unit, this.elapsed) ? 'bare' : throwingWeapon(unit) ? 'throw' : hasTechnique(unit, 39) ? 'blade' : undefined;
+        const attack: Attack = { unit, target, primaryDamage: stats?.attack ?? unit.damage, splash, splashDamage, cards, ...(mode ? { mode } : {}) };
+        if (hasTechnique(unit, 42)) paidHealth.push(unit);
+        if (mode === 'bare') {
+          attack.cards = [];
+          unit.attackIn = Math.max(.8, unit.attackIn);
+        }
+        if (target && mode && mode !== 'bare') {
+          const flight = .08 + Math.abs(target.x - unit.x) / 240;
+          this.#projectiles.push({ attack, from: unit.x, launch: this.elapsed, arrives: this.elapsed + flight, launched: true });
+          if (mode === 'throw') {
+            this.techniqueState(unit).thrownAt = this.elapsed;
+            unit.attackIn = .35;
+          }
+          if ((mode === 'magic' || mode === 'heal') && hasTechnique(unit, 11) && rollTechnique(unit, .25)) {
+            this.#projectiles.push({ attack: { ...attack }, from: unit.x, launch: this.elapsed + .25,
+              arrives: this.elapsed + flight + .25, launched: false });
+            techniqueCue(effects, unit, 'Song pháp');
+          }
+        } else attacks.push(attack);
       }
     }
     // Hits are simultaneous. Round once per target so attack IDs cannot change barrier spillover.
     const damageByTarget = new Map<Unit, number>();
+    const trueByTarget = new Map<Unit, number>();
+    const techniqueHits: { unit: Unit; target: Unit; critical: boolean }[] = [];
+    const beforeTechnique = new Map<Unit, number>();
+    const credit = new Map<Unit, Map<Unit, number>>();
+    const note = (unit: Unit, target: Unit, amount: number) => {
+      if (!advanced || amount <= 0) return;
+      const sources = credit.get(target) ?? new Map<Unit, number>();
+      sources.set(unit, (sources.get(unit) ?? 0) + amount);
+      credit.set(target, sources);
+    };
     const elementalHits: ElementalHit[] = [];
     let beforeElement: Map<Unit, number> | undefined;
     let bodyDamageByTarget: Map<Unit, number> | undefined;
     let beforeShockwave: Map<Unit, number> | undefined;
-    const addElementalHits = (unit: Unit, target: Unit, cards: readonly CardEntry[]) => {
+    const healingHits: Attack[] = [];
+    const addElementalHits = (unit: Unit, target: Unit, cards: readonly CardEntry[], primary = true) => {
+      const art = primary && (hasTechnique(unit, 19) || hasTechnique(unit, 71)) ? enchantKinds(unit) : 0;
       for (const card of cards) {
         if (card.kind !== 'enchant') continue;
         const { element } = card.definition;
-        const raw = ELEMENT_RULES[element].damage;
+        const raw = centiHp(ELEMENT_RULES[element].damage * (art >= 2 && hasTechnique(unit, 19) ? 1.3 : 1)
+          + (art >= 2 && hasTechnique(unit, 71) ? 1 : 0));
         const { amount, chanceReduction } = mitigateElement(target, { element, amount: raw });
         damageByTarget.set(target, damageByTarget.get(target)! + amount);
         elementalHits.push({ unit, target, element, amount, chanceReduction, preventedDamage: centiHp(raw - amount) });
-        (beforeElement ??= new Map()).set(target, target.hp + (target.shieldHp ?? 0));
+        note(unit, target, amount);
+        (beforeElement ??= new Map()).set(target, target.hp + armorPools(target));
       }
     };
-    for (const { unit, target, primaryDamage, splash, splashDamage, cards } of attacks) {
+    for (const attack of attacks) {
+      const { unit, target, splash, splashDamage, cards } = attack;
+      if (attack.mode === 'heal') {
+        healingHits.push(attack);
+        continue;
+      }
+      let primaryDamage = attack.primaryDamage;
       if (target) {
+        if (advanced) {
+          if (absoluteWard(target, this.elapsed)) {
+            primaryDamage = 0;
+            if (hasTechnique(unit, 38)) unit.r3!.nextCritical = false;
+          } else if (attack.mode === 'bare') {
+            primaryDamage = physicalTechniqueDamage(primaryDamage, target, this.elapsed);
+            note(unit, target, primaryDamage);
+          }
+          else {
+            const strike = buildMainStrike(unit, target, this.elapsed, attack.mode ? primaryDamage : undefined, attack.mode === 'magic');
+            primaryDamage = strike.physical;
+            if (strike.dodged) techniqueCue(effects, target, 'Né đòn');
+            if (strike.critical) techniqueCue(effects, target, 'Chí mạng');
+            if (strike.trueDamage > 0) trueByTarget.set(target, (trueByTarget.get(target) ?? 0) + strike.trueDamage);
+            if ((unit.r3?.cards.length || unit.profile?.weaponId === 'hook_spear') && primaryDamage + strike.trueDamage > 0) {
+              techniqueHits.push({ unit, target, critical: strike.critical });
+              beforeTechnique.set(target, target.hp + armorPools(target));
+            }
+            note(unit, target, primaryDamage + strike.trueDamage);
+          }
+        }
+        attack.primaryDamage = primaryDamage;
         damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + primaryDamage);
         if (cards.some(card => card.kind === 'lifesteal')) {
           (bodyDamageByTarget ??= new Map()).set(target, target.hp);
@@ -641,10 +785,14 @@ export class Battle {
       } else if (unit.side === 'friendly') this.enemyHp = Math.max(0, this.enemyHp - primaryDamage);
       else this.playerHp = Math.max(0, this.playerHp - primaryDamage);
       for (const other of splash) {
-        damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + splashDamage);
-        if (splashDamage > 0 && behaviorOf(unit).kind === 'splash') addElementalHits(unit, other, cards);
+        if (absoluteWard(other, this.elapsed)) continue;
+        const physical = advanced ? physicalTechniqueDamage(splashDamage, other, this.elapsed) : splashDamage;
+        damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + physical);
+        note(unit, other, physical);
+        if ((physical > 0 && behaviorOf(unit).kind === 'splash') || (hasTechnique(unit, 19) && enchantKinds(unit) >= 3))
+          addElementalHits(unit, other, cards, false);
         if (splashDamage > 0 && cards.some(card => card.kind === 'shockwave')) {
-          (beforeShockwave ??= new Map()).set(other, other.hp + (other.shieldHp ?? 0));
+          (beforeShockwave ??= new Map()).set(other, other.hp + armorPools(other));
         }
       }
       if (unit.side === 'friendly') {
@@ -652,6 +800,19 @@ export class Battle {
         const name = unit.profile?.name ?? TEMP_R1D_UNITS[unit.kind].name;
         this.event = target ? `${name} đánh trúng lính địch!` : `${name} đánh trúng căn cứ địch!`;
       } else this.event = target ? 'Đơn vị ta đang giao chiến.' : 'Căn cứ ta đang bị tấn công!';
+    }
+    if (advanced) for (const [target, amount] of [...damageByTarget]) {
+      const guard = amount > 0 ? guardianFor(target, this.units) : undefined;
+      if (!guard) continue;
+      const transferred = centiHp(amount * .30);
+      damageByTarget.set(target, amount - transferred);
+      for (const attack of attacks) if (attack.target === target && attack.mode !== 'heal')
+        attack.primaryDamage *= (amount - transferred) / amount;
+      if (!absoluteWard(guard, this.elapsed)) {
+        damageByTarget.set(guard, (damageByTarget.get(guard) ?? 0) + transferred);
+        for (const [source, value] of credit.get(target) ?? []) note(source, guard, value * .30);
+      }
+      techniqueCue(effects, guard, `Hộ vệ gánh ${transferred}`);
     }
     if (beforeElement) for (const target of beforeElement.keys()) damageByTarget.set(target, centiHp(damageByTarget.get(target)!));
     const thermal = this.#thermalShock && elementalHits.length ? planThermal(elementalHits, damageByTarget, this.elapsed) : undefined;
@@ -667,11 +828,44 @@ export class Battle {
           barrierDamage: Math.max(0, reaction.direct.shieldHp - (target.shieldHp ?? 0)) });
       }
     }
+    const beforeTrue = new Map<Unit, number>();
+    for (const [target, amount] of trueByTarget) {
+      beforeTrue.set(target, target.hp);
+      const damage = combatHp(Math.min(target.hp, amount));
+      target.hp = combatHp(target.hp - damage);
+      if (damage > 0) techniqueCue(effects, target, `Sát thương chuẩn −${damage}`);
+    }
+    for (const unit of paidHealth) {
+      if (!beforeTrue.has(unit)) beforeTrue.set(unit, unit.hp);
+      unit.hp = combatHp(Math.max(0, unit.hp - TEMP_R3_FULL72.woundCost));
+    }
+    const pushes = new Map<Unit, number>();
+    const disarmed = new Set<Unit>();
+    for (const { unit, target, critical } of techniqueHits) {
+      if (target.hp <= 0 || beforeTechnique.get(target)! <= target.hp + armorPools(target)) continue;
+      const preStun = target.r3?.stunnedUntil;
+      const move = applyTechniqueStatus(unit, target, critical, this.elapsed, other => this.techniqueState(other));
+      if (target.r3?.stunnedUntil !== preStun) techniqueCue(effects, target, 'Choáng');
+      if (move) pushes.set(target, Math.max(pushes.get(target) ?? 0, move));
+      if (unit.profile?.weaponId === 'hook_spear' && (target.shieldHp ?? 0) > 0
+        && rollTechnique(unit, hasTechnique(unit, 30) ? .50 : .15)) disarmed.add(target);
+    }
+    for (const [target, amount] of pushes) {
+      const direction = target.side === 'friendly' ? -1 : 1;
+      const room = this.units.reduce((space, other) => {
+        const distance = (other.x - target.x) * direction;
+        return other.side === target.side && other.hp > 0 && distance > EPSILON ? Math.min(space, distance) : space;
+      }, Math.abs(target.x - this.spawnX(target.side)));
+      if (room > EPSILON) {
+        target.x += direction * Math.min(amount, room);
+        techniqueCue(effects, target, 'Đẩy lùi');
+      }
+    }
     if (beforeShockwave) for (const { unit, target, splash, cards } of attacks) {
       if (!target || !cards.some(card => card.kind === 'shockwave')) continue;
       const secondaryCount = splash.filter(other => {
-        const direct = thermal?.reactions.get(other)?.direct ?? other;
-        return (beforeShockwave.get(other) ?? 0) > direct.hp + (direct.shieldHp ?? 0);
+        const direct = thermal?.reactions.get(other)?.direct;
+        return (beforeShockwave.get(other) ?? 0) > (direct ? direct.hp + direct.shieldHp + direct.wardHp + direct.mountHp : other.hp + armorPools(other));
       }).length;
       if (secondaryCount > 0) addCardEffect(effects, {
         kind: 'shockwave', unitId: unit.id, side: unit.side, targetId: target.id, x: target.x, secondaryCount,
@@ -681,6 +875,18 @@ export class Battle {
     if (this.enemyHp <= 0 || this.playerHp <= 0) {
       this.phase = this.enemyHp <= 0 ? 'won' : 'lost';
       this.event = this.phase === 'won' ? 'Thắng — căn cứ địch đã bị phá. Bấm Chơi lại để thử tiếp.' : 'Thua — căn cứ ta đã bị phá. Bấm Chơi lại để thử tiếp.';
+    }
+    if (advanced && this.phase === 'running') for (const dead of this.units.filter(unit => unit.hp <= 0).sort((a, b) => a.id - b.id)) {
+      const killer = [...(credit.get(dead) ?? [])].sort((a, b) => b[1] - a[1] || a[0].id - b[0].id)[0]?.[0];
+      if (killer) gainKillCredit(killer, dead, this.elapsed);
+      if (tryRevive(dead, this.units)) {
+        this.techniqueState(dead).revived = true;
+        cleanseTechnique(dead);
+        dead.hp = dead.maxHp;
+        dead.attackIn = Math.max(.5, dead.attackInterval);
+        dead.engaged = false;
+        techniqueCue(effects, dead, 'Hồi sinh');
+      }
     }
     this.units = this.units.filter(unit => unit.hp > 0);
     if (this.phase === 'running') {
@@ -694,7 +900,8 @@ export class Battle {
         const { target, element, amount, preventedDamage } = hit;
         const reaction = thermal?.reactions.get(target);
         const direct = reaction?.direct ?? target;
-        const loss = beforeElement!.get(target)! - direct.hp - (direct.shieldHp ?? 0);
+        const loss = beforeElement!.get(target)! - (reaction ? direct.hp : beforeTrue.get(target) ?? direct.hp)
+          - (reaction ? reaction.direct.shieldHp + reaction.direct.wardHp + reaction.direct.mountHp : armorPools(target));
         if (loss <= 0) continue;
         const actual = effectiveElement(amount, loss, damageByTarget.get(target)!);
         if (actual > 0) addCardEffect(effects, { ...impact(target, element), kind: 'elemental-hit', amount: actual });
@@ -707,13 +914,32 @@ export class Battle {
           addCardEffect(effects, { ...impact(target, element), kind: 'resistance', amount: preventedDamage, prevented });
         }
       }
-      if (bodyDamageByTarget) healFromDamage(attacks, damageByTarget, bodyDamageByTarget, thermal?.reactions, this.elapsed, effects);
+      if (bodyDamageByTarget) healFromDamage(attacks, damageByTarget, bodyDamageByTarget, thermal?.reactions, this.elapsed, effects, beforeTrue);
+      for (const target of disarmed) {
+        target.shieldHp = 0;
+        target.speed = target.profile!.speed + TEMP_R2BAL1.brokenShieldSpeedBonus;
+        techniqueCue(effects, target, 'Giật khiên');
+      }
+      for (const { unit, target } of healingHits) {
+        if (!target || target.hp <= 0) continue;
+        const hp = target.hp;
+        restoreBodyHp(target, 10, 'immediate-heal', this.elapsed, effects);
+        if (target.hp > hp && hasTechnique(unit, 34)) {
+          this.techniqueState(target).blessedUntil = this.elapsed + 3;
+          techniqueCue(effects, target, 'Phù hộ');
+        }
+        if (hasTechnique(unit, 35) && needsCleanse(target, this.elapsed)) {
+          cleanseTechnique(target);
+          techniqueCue(effects, target, 'Giải hiệu ứng');
+        }
+      }
       // A pulse can only affect survivors of this step, before the next paid Bot spawn.
       for (const unit of this.units) {
         const due = unit.nextRegenerationAt;
         if (due === undefined || this.elapsed + EPSILON < due) continue;
         const { hp, kind } = regenOf(unit.profile);
-        restoreBodyHp(unit, hp, kind, this.elapsed, effects);
+        const sacred = (factionTechnique(unit, 43) ? 3 : 0) + (factionTechnique(unit, 58) ? 3 : 0);
+        restoreBodyHp(unit, hp + sacred, sacred ? 'regeneration' : kind, this.elapsed, effects);
         unit.nextRegenerationAt = due + HP_REGEN_INTERVAL;
       }
     }
@@ -767,6 +993,23 @@ export class Battle {
     return { target, distance };
   }
 
+  private attackTarget(unit: Unit, reach: number) {
+    const front = this.targetAhead(unit);
+    if (!hasTechnique(unit, 1)) return front;
+    const enemies = this.units.filter(other => other.side !== unit.side && other.hp > 0 && Math.abs(other.x - unit.x) <= Math.min(85, reach));
+    const score = (target: Unit) => target.maxHp + full72Stats(target, this.elapsed).defense;
+    const target = enemies.sort((a, b) => score(a) - score(b) || Math.abs(a.x - unit.x) - Math.abs(b.x - unit.x) || a.id - b.id)[0];
+    return target ? { target, distance: Math.abs(target.x - unit.x) } : front;
+  }
+
+  private healTarget(unit: Unit) {
+    const target = this.units.filter(other => other.side === unit.side && other !== unit && other.hp > 0
+      && Math.abs(other.x - unit.x) <= unit.attackRange
+      && (other.hp < other.maxHp || (hasTechnique(unit, 35) && needsCleanse(other, this.elapsed))))
+      .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp || Math.abs(a.x - unit.x) - Math.abs(b.x - unit.x) || a.id - b.id)[0];
+    return { target, distance: target ? Math.abs(target.x - unit.x) : Infinity };
+  }
+
   private spawnX(side: Side): number {
     return side === 'friendly' ? DEMO.playerBaseX + DEMO.spawnOffset : DEMO.enemyBaseX - DEMO.spawnOffset;
   }
@@ -782,7 +1025,7 @@ export class Battle {
     const direction = unit.side === 'friendly' ? 1 : -1;
     const { target, distance } = this.targetAhead(unit);
     let supportSpace = Infinity;
-    const behavior = behaviorOf(unit);
+    const behavior = nonAttacking(unit) ? presetSupport : behaviorOf(unit);
     if (behavior.kind === 'support_retreat') {
       const melee = this.units.filter(other => other.side === unit.side && other.hp > 0 && !isSupport(other)
         && Math.abs(other.x - unit.x) <= behavior.nearbyMelee);
@@ -803,7 +1046,9 @@ export class Battle {
         }
       }
     }
-    return unit.x + direction * Math.min(unit.speed * dt, Math.max(0, distance - unit.attackRange), Math.max(0, supportSpace));
+    const stats = unit.r3 ? full72Stats(unit, this.elapsed) : undefined;
+    return unit.x + direction * Math.min(unit.speed * (stats?.speedMultiplier ?? 1) * dt,
+      Math.max(0, distance - (stats?.range ?? unit.attackRange)), Math.max(0, supportSpace));
   }
 
   private chooseBotSlot(): { slot: number; reason: string } | undefined {
@@ -925,6 +1170,25 @@ export class Battle {
     return { slot: affordable.slot, reason: affordable.reason };
   }
 
+  private techniqueState(unit: Unit, cards: readonly number[] = []): Full72State {
+    return unit.r3 ??= { cards, bornAt: this.elapsed,
+      seed: (0x28f37c91 ^ Math.imul(++this.#techniqueSpawns[unit.side], 0x9e3779b9)) >>> 0 || 1 };
+  }
+
+  private spawnMinion(owner: Unit, kind: MinionKind, effects: CardEffect[]) {
+    const children = this.units.filter(unit => unit.hp > 0 && unit.side === owner.side && unit.r3?.summonKind);
+    if (children.length >= 8 || children.some(unit => unit.r3?.summoner === owner.id && unit.r3?.summonKind === kind)) return;
+    const wolf = kind === 'wolf';
+    const boosted = wolf && owner.r3?.mounted;
+    const hp = wolf ? boosted ? 27 : 21 : 26;
+    const unit: Unit = { id: this.nextId++, side: owner.side, kind: wolf ? 'gladiator' : 'sword', x: owner.x,
+      hp, maxHp: hp, damage: wolf ? boosted ? 7 : 5 : 6, speed: wolf ? 108 : 72, attackInterval: wolf ? .60 : .85,
+      attackRange: 23, attackIn: .5, engaged: false, flash: 0 };
+    Object.assign(this.techniqueState(unit), { summonKind: kind, summoner: owner.id, expiresAt: this.elapsed + 14 });
+    this.units.push(unit);
+    techniqueCue(effects, unit, wolf ? 'Sói đồng hành' : 'Bộ xương');
+  }
+
   private spawn(side: Side, slot: number): void {
     const kind = this.getSideSlotKind(side, slot);
     const custom = this.getSideCustomProfile(side, slot);
@@ -946,6 +1210,16 @@ export class Battle {
         ? { elementSeed: ((0x85a308d3 + Math.imul(this.#elementSpawns[side]++, 0x9e3779b9)) ^ Math.imul(slot, 0x9e3779b9)) >>> 0 || 1 }
         : {}),
     };
+    const techniqueCards = cards.filter(card => findSupportCard(card.id)?.kind === 'technique').map(card => card.sourceStt);
+    const mounted = custom?.build.equipment.accessory === 'wolf_mount';
+    if (techniqueCards.length || mounted || ['javelin', 'hook_spear', 'spellbook', 'spirit'].includes(custom?.weaponId ?? ''))
+      this.techniqueState(unit, techniqueCards);
+    if (mounted) {
+      unit.r3!.mounted = true;
+      if (hasTechnique(unit, 70)) unit.r3!.sharedMount = true;
+      else unit.r3!.mountHp = 15;
+    }
+    if (factionTechnique(unit, 43) || factionTechnique(unit, 58)) unit.nextRegenerationAt ??= this.elapsed + HP_REGEN_INTERVAL;
     this.#summonSlots.set(unit, slot);
     this.units.push(unit);
   }

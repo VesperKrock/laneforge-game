@@ -5,8 +5,10 @@ import { writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { applyControl, Battle, BATTLE_MODES, cappedResistance, DEFAULT_LOADOUT, DEMO, effectiveElement, restoreBodyHp, TEMP_R1D_UNITS, UNIT_KINDS } from '../src/game/Battle';
 import type { BattleMode, CardEffect, Side, Unit, UnitKind } from '../src/game/Battle';
+import { absoluteWard, applyTechniqueStatus, buildMainStrike, droppedWeapon, factions, full72Stats } from '../src/game/Full72Combat';
+import { updateArmyAuras } from '../src/game/Full72Army';
 import { ACTIVE_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
-import { compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, ELEMENT_RULES, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
+import { BUILD_ACCESSORIES, CARD_POSITIONS, compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, ELEMENT_RULES, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
 import type { UnitBuild } from '../src/game/UnitBuild';
 import { APPEARANCES, DEFAULT_APPEARANCE } from '../src/game/Appearance';
 
@@ -675,7 +677,7 @@ test('R3D.1 shockwave snapshots count actual secondary impacts and stay immutabl
 });
 
 test('R3E registry keeps the entire weapon and armor matrix closed and snapshot modifiers exact', () => {
-  const legacyCards = SUPPORT_CARDS.filter(card => card.kind !== 'enchant' && card.kind !== 'resistance');
+  const legacyCards = SUPPORT_CARDS.filter(card => card.kind === 'lifesteal' || card.kind === 'shockwave' || card.kind === 'regeneration');
   expect(legacyCards.map(({ kind, definition }) => [kind, definition.id])).toEqual([
     ['lifesteal', 'lifesteal_41'], ['shockwave', 'shockwave_40'], ['regeneration', 'regeneration_57'],
   ]);
@@ -1008,8 +1010,7 @@ const r3gCards = [
 ] as const;
 
 test('R3G exact nine source IDs, equipment, immutable paid slots and PvE separation', () => {
-  expect(SUPPORT_CARDS).toHaveLength(18);
-  expect(new Set(SUPPORT_CARDS.map(card => card.definition.sourceStt)).size).toBe(18);
+  expect(new Set(SUPPORT_CARDS.map(card => card.definition.sourceStt)).size).toBe(SUPPORT_CARDS.length);
   const b = new Battle();
   for (const [index, [id, sourceStt, sourceType, extraCost, extraCooldown]] of r3gCards.entries()) {
     const kit = equipped('mace', true, 'heavy_armor', 'vital_charm');
@@ -1433,6 +1434,485 @@ test('R3-18 stacks matching armor and accessory resistance for all five elements
   }
 });
 
+const magicResistance = 'magic_resistance_67' as const;
+test('Full72 E exact 72 source IDs, every new card has purchasable equipment and rejects wrong sockets', () => {
+  const expected = Array.from({ length: 75 }, (_, i) => i + 1).filter(stt => ![36, 47, 55].includes(stt));
+  expect(SUPPORT_CARDS.map(c => c.definition.sourceStt).sort((a, b) => a - b)).toEqual(expected);
+  const weapons = ['javelin', 'hook_spear', 'spellbook', 'spirit', ...ACTIVE_WEAPONS.map(item => item.id)];
+  for (const card of SUPPORT_CARDS.filter(card => card.kind === 'technique')) {
+    let viable: UnitBuild | undefined;
+    for (const mainHand of weapons) for (const accessory of BUILD_ACCESSORIES) {
+      if (viable) break;
+      const plain = equipped(mainHand, card.definition.sourceStt === 8, 'light_armor', accessory.id);
+      const draft = { ...plain, cardSockets: { [card.equipment.kind]: [card.definition.id] } };
+      if (validateBuild(draft).valid) viable = draft;
+    }
+    expect(viable, card.definition.name).toBeTruthy();
+    const plain = compileBuild({ equipment: viable!.equipment, coreId: viable!.coreId });
+    const profile = compileBuild(viable!);
+    expect(profile.cost - plain.cost).toBe(card.definition.extraCost);
+    expect(profile.cooldown - plain.cooldown).toBeCloseTo(card.definition.extraCooldown, 8);
+    for (const wrong of CARD_POSITIONS.filter(position => position !== card.equipment.kind))
+      expect(validateBuild({ ...viable, cardSockets: { [wrong]: [card.definition.id] } }).valid).toBe(false);
+    const b = new Battle();
+    expect(b.setCustomBuild(0, viable)).toBe(true);
+    b.start();
+    expect(b.getSideSlotProfile('friendly', 0)).toEqual(b.getSideSlotProfile('enemy', 0));
+    b.gold.friendly = b.gold.enemy = b.goldLimit;
+    for (const side of ['friendly', 'enemy'] as const) {
+      expect(b.summon(side, 0)).toBe(true);
+      expect(b.gold[side]).toBe(b.goldLimit - profile.cost);
+      expect(b.cooldowns[side][0]).toBe(profile.cooldown);
+    }
+  }
+});
+
+test('Full72 E Gold cap reaches an expensive legal build identically after waiting', () => {
+  const b = new Battle();
+  const heavy = equipped('war_hammer', true, 'heavy_armor', 'vital_charm');
+  expect(b.setCustomBuild(0, { ...heavy,
+    equipment: { ...heavy.equipment, socketRarity: { core: 'Truyền Thuyết', weapon: 'Truyền Thuyết', armor: 'Truyền Thuyết', accessory: 'Truyền Thuyết' } },
+    cardSockets: { core: ['r3_8', 'r3_14', 'r3_18'], weapon: ['r3_37', 'r3_43', 'r3_45'], armor: ['r3_56', 'r3_58', 'regeneration_57'],
+      accessory: ['r3_69', 'r3_72', 'r3_75'] } })).toBe(true);
+  b.start();
+  const cost = b.getSideSlotProfile('friendly', 0).cost;
+  expect(cost).toBeGreaterThan(125);
+  expect(b.goldLimit).toBe(cost);
+  expect(b.canSummon('friendly', 0)).toBe(false);
+  b.cooldowns.enemy.fill(99);
+  advanceR3F(b, [.02], (cost - 100) / 5 + .1);
+  expect(b.gold).toEqual({ friendly: cost, enemy: cost });
+  b.cooldowns.enemy[0] = 0;
+  expect(b.summon('enemy', 0)).toBe(true);
+  expect(b.summon('friendly', 0)).toBe(true);
+  expect(b.gold).toEqual({ friendly: 0, enemy: 0 });
+});
+
+const techniqueDuelist = (side: Side, id: number, numbers: number[], weapon = 'mace', shield = false, accessory = 'vital_charm',
+  elemental: NonNullable<UnitBuild['cardSockets']>['weapon'] = []) => {
+  const match = new Battle();
+  const main = equipped(weapon, shield, 'heavy_armor', accessory);
+  const entries = numbers.map(n => {
+    const entry = findSupportCard(`r3_${n}`)!;
+    assert.ok(entry && entry.kind === 'technique');
+    return entry;
+  });
+  const cardSockets = Object.fromEntries(CARD_POSITIONS.map(position =>
+    [position, [...(position === 'weapon' ? elemental : []), ...entries.filter(card => card.equipment.kind === position).map(card => card.definition.id)]]));
+  expect(match.setCustomBuild(0, { ...main, cardSockets, equipment: { ...main.equipment,
+    socketRarity: { core: 'Truyền Thuyết', weapon: 'Truyền Thuyết', armor: 'Truyền Thuyết', accessory: 'Truyền Thuyết' } } })).toBe(true);
+  match.start();
+  match.gold[side] = match.goldLimit;
+  expect(match.summon(side, 0)).toBe(true);
+  return Object.assign(match.units[0], { id, x: side === 'friendly' ? 452 : 480, engaged: true, speed: 0 });
+};
+
+test('Full72 A Core sockets are separate from weapons and conditional stats work', () => {
+  const core = techniqueDuelist('friendly', 0, [2, 3, 9], 'short_sword');
+  const b = new Battle();
+  expect(b.setCustomBuild(0, core.profile!.build)).toBe(true);
+  expect(b.setCustomBuild(1, { ...core.profile!.build, cardSockets: { weapon: ['r3_2'] } })).toBe(false);
+  expect(b.setCustomBuild(1, { ...core.profile!.build, equipment: { ...core.profile!.build.equipment, mainHand: 'mace' } })).toBe(false);
+  const full = full72Stats(core, 0);
+  core.hp /= 4;
+  const wounded = full72Stats(core, 0);
+  expect(wounded.crit).toBeGreaterThan(full.crit);
+  expect(wounded.critDamage).toBeGreaterThan(full.critDamage);
+  expect(full.range).toBe(18);
+  expect(full.attackMultiplier).toBeGreaterThan(1.18);
+  expect(b.getSideSlotProfile('enemy', 0)).toEqual(b.getSideSlotProfile('friendly', 0));
+});
+
+test('Full72 B separate stun, control resistance, poison and bounded displacement', () => {
+  const attacker = techniqueDuelist('friendly', 0, [25, 27, 28]);
+  const target = techniqueDuelist('enemy', 1, [53, 65, 66]);
+  const ensure = (unit: Unit) => unit.r3 ??= { cards: [], bornAt: 0, seed: 1 };
+  attacker.r3!.seed = 3; // 1107 basis points, inside an 80%-resisted guaranteed proc.
+  expect(applyTechniqueStatus(attacker, target, true, 0, ensure)).toBe(18);
+  expect(target.r3?.poison).toHaveLength(1);
+  const naked = techniqueDuelist('enemy', 2, []);
+  expect(applyTechniqueStatus(attacker, naked, true, 0, ensure)).toBe(18);
+  expect(naked.r3!.stunnedUntil).toBe(.5);
+  expect(naked.paralyzedUntil).toBeUndefined();
+  expect(applyTechniqueStatus(attacker, naked, true, .2, ensure)).toBe(18);
+  expect(naked.r3!.stunnedUntil).toBe(.5);
+  expect(naked.r3!.poison).toHaveLength(2);
+  const resistant = techniqueDuelist('enemy', 3, [54, 66]);
+  attacker.r3!.seed = 7; // 2583 basis points, outside 20% after the 80% cap.
+  applyTechniqueStatus(attacker, resistant, true, 0, ensure);
+  expect(resistant.r3?.stunnedUntil).toBeUndefined();
+  const match = arena(attacker, naked);
+  attacker.attackIn = 99;
+  naked.attackIn = 99;
+  const hp = naked.hp;
+  advanceR3F(match, [.013, .027], 2.3);
+  expect(naked.hp).toBe(hp - 8);
+  expect(naked.r3!.poison).toHaveLength(0);
+});
+
+test('Full72 C live physical channels, crit-chain, gear and ward', () => {
+  const weighted = techniqueDuelist('friendly', 0, [32, 37, 38]);
+  const refined = techniqueDuelist('friendly', 2, [33]);
+  const armored = techniqueDuelist('enemy', 1, [56, 69], 'mace', true);
+  expect(full72Stats(weighted, 0).attack).toBe(21);
+  expect(full72Stats(weighted, 0).speedMultiplier).toBeLessThan(1);
+  expect(full72Stats(refined, 0)).toMatchObject({ attack: 20, attackMultiplier: 1.15 });
+  expect(full72Stats(armored, 0)).toMatchObject({ defense: 28, antiCrit: .18, dodge: .05 });
+  armored.r3!.seed = 7;
+  weighted.r3!.seed = 137;
+  const strike = buildMainStrike(weighted, armored, 0);
+  expect(strike.dodged).toBe(false);
+  expect(strike.critical).toBe(true);
+  expect(strike.trueDamage).toBe(7.56);
+  expect(full72Stats(weighted, 0).crit).toBeGreaterThan(.5);
+  const piercer = techniqueDuelist('friendly', 3, [29], 'estoc');
+  applyTechniqueStatus(piercer, armored, true, 1, () => armored.r3!);
+  expect(full72Stats(armored, 2).defense).toBe(10);
+  expect(full72Stats(armored, 4).defense).toBe(28);
+  const sacrificer = techniqueDuelist('friendly', 0, [42]);
+  const ward = techniqueDuelist('enemy', 1, [75], 'mace', true);
+  expect([5.99, 6, 8.99, 9, 20].map(now => absoluteWard(ward, now))).toEqual([false, true, true, false, true]);
+  const fight = arena(sacrificer, ward);
+  fight.elapsed = 6;
+  ward.attackIn = 99;
+  fight.step(.02);
+  expect(sacrificer.hp).toBe(sacrificer.maxHp - 3);
+  expect([ward.hp, ward.shieldHp]).toEqual([ward.maxHp, 30]);
+});
+
+test('Full72 C #1 prioritizes a weak reachable foe behind the front', () => {
+  const hunter = techniqueDuelist('friendly', 0, [1], 'estoc');
+  const front = { ...legacy('shield', 'enemy', 1, 476), attackIn: 99, speed: 0 };
+  const hunterTarget = { ...legacy('gladiator', 'enemy', 2, 482), attackIn: 99, speed: 0 };
+  const fight = arena(hunter, front, hunterTarget);
+  fight.step(.02);
+  expect(front.hp).toBe(150);
+  expect(hunterTarget.hp).toBe(27);
+});
+
+test('Full72 C #4 #26 #39 projectiles have flight, loss, return and real damage', () => {
+  for (const schedule of r3Schedules) {
+    const actor = techniqueDuelist('friendly', 0, [4, 26], 'javelin');
+    const foe = { ...legacy('shield', 'enemy', 1, 480), attackIn: 99, speed: 0 };
+    const fight = arena(actor, foe);
+    fight.step(schedule[0]);
+    expect(fight.projectiles).toHaveLength(1);
+    expect(foe.hp).toBe(150);
+    expect(droppedWeapon(actor, fight.elapsed)).toBe(true);
+    advanceR3F(fight, schedule, .22);
+    expect(foe.hp).toBe(129);
+    expect(droppedWeapon(actor, 3)).toBe(false);
+    const sword = techniqueDuelist('friendly', 0, [39], 'short_sword');
+    const far = { ...legacy('shield', 'enemy', 1, 525), attackIn: 99, speed: 0 };
+    const remote = arena(sword, far);
+    remote.step(schedule[0]);
+    expect(remote.projectiles[0].mode).toBe('blade');
+    expect(far.hp).toBe(150);
+    advanceR3F(remote, schedule, .45);
+    expect(far.hp).toBe(142);
+  }
+});
+
+test('Full72 C #11 #30 #31 magic echo, shield disarm and MDEF expiry', () => {
+  const hook = techniqueDuelist('friendly', 0, [30], 'hook_spear');
+  hook.r3!.seed = 7; // 25.83%, below the card-enhanced proc but above the weapon-only proc.
+  const shield = techniqueDuelist('enemy', 1, [], 'mace', true);
+  shield.attackIn = 99;
+  const clash = arena(hook, shield);
+  clash.step(.02);
+  expect(shield.shieldHp).toBe(0);
+  expect(clash.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'technique', label: 'Giật khiên' }));
+  const mage = techniqueDuelist('friendly', 0, [11, 31], 'spellbook');
+  mage.r3!.seed = 137; // 2.89%.
+  const target = techniqueDuelist('enemy', 1, []);
+  target.attackIn = 99;
+  const school = arena(mage, target);
+  school.step(.02);
+  expect(school.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'technique', label: 'Song pháp' }));
+  advanceR3F(school, [.02], .49);
+  expect(target.hp).toBeLessThan(target.maxHp - 38);
+  mage.r3!.seed = 137;
+  applyTechniqueStatus(mage, target, false, school.elapsed, victim => (victim.r3 ??= { cards: [], bornAt: 0, seed: 1 }));
+  expect(full72Stats(target, school.elapsed).magicDefense).toBe(-12);
+  expect(full72Stats(target, school.elapsed + 3).magicDefense).toBe(8);
+});
+
+test('Full72 C #34 #35 paid Tinh Linh heal, bless and cleanse a friendly target', () => {
+  const spirit = techniqueDuelist('friendly', 0, [34, 35], 'spirit');
+  const ally = Object.assign(techniqueDuelist('friendly', 1, [9], 'short_sword'), { x: 462, hp: 60, attackIn: 99,
+    paralyzedUntil: 4, cursedUntil: 3, burn: [{ next: 2, until: 4, interval: 1, damage: 1 }] });
+  const fight = arena(spirit, ally);
+  advanceR3F(fight, [.02], .22);
+  expect(ally.hp).toBe(69); // Curse is applied to the heal before cleansing.
+  expect(ally.paralyzedUntil).toBeUndefined();
+  expect(ally.cursedUntil).toBeUndefined();
+  expect(ally.burn).toBeUndefined();
+  expect(ally.r3!.blessedUntil).toBeGreaterThan(3);
+});
+
+test('Full72 D #5 #6 #70 pets actually fight, mount HP merges, and summon limits hold', () => {
+  const necromancer = techniqueDuelist('friendly', 0, [5]);
+  const tamer = techniqueDuelist('enemy', 1, [6, 70], 'mace', false, 'wolf_mount');
+  expect(tamer.maxHp).toBe(107);
+  expect(tamer.r3).toMatchObject({ mounted: true, sharedMount: true });
+  const fight = arena(Object.assign(necromancer, { x: 340, attackIn: 99 }), Object.assign(tamer, { x: 620, attackIn: 99 }));
+  advanceR3F(fight, [.013, .027], 9);
+  const wolf = fight.units.find(unit => unit.r3?.summonKind === 'wolf')!;
+  const skeleton = fight.units.find(unit => unit.r3?.summonKind === 'skeleton')!;
+  expect([skeleton.r3?.summoner, wolf.r3?.summoner, wolf.maxHp, wolf.damage]).toEqual([0, 1, 27, 7]);
+  expect(fight.units.filter(unit => unit.r3?.summonKind === 'wolf')).toHaveLength(1);
+  expect(fight.units.filter(unit => unit.r3?.summonKind === 'skeleton')).toHaveLength(1);
+  advanceR3F(fight, [.02], 6.5);
+  expect(fight.units.filter(unit => unit.r3?.summonKind === 'wolf')).toHaveLength(1);
+});
+
+test('Full72 D #7 #8 #10 #14 #16 #17 #68 aura, allies and guard routing', () => {
+  const singer = techniqueDuelist('friendly', 0, [7, 68], 'mace', false, 'battle_banner');
+  const gang = techniqueDuelist('friendly', 1, [10]);
+  const gangMate = techniqueDuelist('friendly', 2, [10]);
+  const leader = techniqueDuelist('friendly', 3, [14, 17]);
+  const king = techniqueDuelist('enemy', 4, [16]);
+  const guard = techniqueDuelist('friendly', 5, [8], 'mace', true);
+  const force = [singer, gang, gangMate, leader, king, guard];
+  updateArmyAuras([gang, gangMate], 2, unit => unit.r3!);
+  expect(gang.r3!.aura?.attack).toBe(.06);
+  updateArmyAuras([singer, gang], 2, unit => unit.r3!);
+  expect(singer.r3!.aura?.attack).toBe(.12);
+  expect(gang.r3!.aura?.attack).toBe(.15);
+  updateArmyAuras(force, 2, unit => unit.r3!);
+  expect(king.r3!.aura?.attack).toBe(0);
+  expect(gang.r3!.aura?.attack).toBeCloseTo(.05, 8);
+  const striker = { ...legacy('axe', 'enemy', 6, 480), engaged: true, speed: 0 };
+  const defended = arena(Object.assign(gang, { attackIn: 99 }), Object.assign(guard, { attackIn: 99, x: 445 }), striker);
+  defended.step(.02);
+  expect(guard.shieldHp).toBeLessThan(30);
+  expect(gang.hp).toBeGreaterThan(gang.maxHp - 26);
+});
+
+test('Full72 D #12 #43 #44 #58 #59 faction negation, coexistence, armor and periodic costs', () => {
+  const canceled = techniqueDuelist('friendly', 0, [43, 59]);
+  const combined = techniqueDuelist('friendly', 1, [12, 43, 59]);
+  const sacred = techniqueDuelist('friendly', 2, [43, 58]);
+  const evil = techniqueDuelist('friendly', 3, [44, 59]);
+  expect(factions(canceled)).toEqual({ hero: 0, evil: 0 });
+  expect(factions(combined)).toEqual({ hero: 1, evil: 1 });
+  expect([canceled.maxHp, combined.maxHp, sacred.maxHp, evil.maxHp]).toEqual([104, 113, 113, 113]);
+  expect(full72Stats(combined, 0).magicDefense).toBeGreaterThan(full72Stats(canceled, 0).magicDefense);
+  expect(full72Stats(evil, 0).critDamage).toBeGreaterThan(1.9);
+  const fight = arena(sacred, evil);
+  sacred.hp -= 10;
+  sacred.attackIn = evil.attackIn = 99;
+  advanceR3F(fight, [.02], 3.1);
+  expect(sacred.hp).toBe(sacred.maxHp - 4);
+  expect(evil.hp).toBe(evil.maxHp - 2);
+});
+
+test('Full72 D #13 #15 #45 #46 kill credit belongs to one attacker and growth is bounded', () => {
+  const attacker = techniqueDuelist('friendly', 0, [13, 45, 46]);
+  const target = { ...legacy('gladiator', 'enemy', 1, 480), hp: 1, attackIn: 99, speed: 0 };
+  const fight = arena(attacker, target);
+  fight.step(.02);
+  expect(attacker.r3!.tribute).toBe(1);
+  expect(attacker.r3!.frenzyUntil).toBeCloseTo(4.02);
+  attacker.attackIn = 99;
+  advanceR3F(fight, [.02], 10);
+  expect(attacker.r3!.offerings).toBe(8);
+  expect(attacker.hp).toBe(attacker.maxHp - 20);
+  const demon = techniqueDuelist('friendly', 0, [15, 46]);
+  const ally = { ...legacy('sword', 'friendly', 1, 460), hp: 2, attackIn: 99, speed: 0 };
+  const foe = { ...legacy('shield', 'enemy', 2, 481), attackIn: 99, speed: 0 };
+  const field = arena(demon, ally, foe);
+  demon.attackIn = 99;
+  advanceR3F(field, [.02], 2.1);
+  expect(field.units).not.toContain(ally);
+  expect(foe.hp).toBe(147);
+  expect(demon.r3!.frenzyUntil).toBeCloseTo(8);
+  expect(demon.r3!.tribute ?? 0).toBe(0);
+});
+
+test('Full72 D lethal Demon pulses remain simultaneous when side and ID order swap', () => {
+  for (const schedule of r3Schedules) for (const swap of [false, true]) {
+    const left = techniqueDuelist('friendly', swap ? 1 : 0, [15]);
+    const right = techniqueDuelist('enemy', swap ? 0 : 1, [15]);
+    for (const unit of [left, right]) { unit.attackIn = 99; unit.hp = 3; }
+    const fight = arena(left, right);
+    advanceR3F(fight, schedule, 2.1);
+    expect([fight.units.length, fight.playerHp, fight.enemyHp]).toEqual([0, 240, 240]);
+  }
+});
+
+test('Full72 D #18 #72 #73 #74 revive once and faction pulses work', () => {
+  const saint = techniqueDuelist('friendly', 0, [18, 73], 'mace', false, 'battle_banner');
+  saint.r3!.seed = 137;
+  const protectedAlly = techniqueDuelist('friendly', 1, [72]);
+  protectedAlly.r3!.seed = 7; // First self-revive roll fails; Saint succeeds.
+  const dying = { ...protectedAlly, hp: 1, x: 467, attackIn: 99 };
+  const killer = { ...legacy('axe', 'enemy', 2, 480), engaged: true, speed: 0 };
+  const fight = arena(saint, dying, killer);
+  fight.step(.02);
+  expect(dying.hp).toBe(dying.maxHp);
+  expect(dying.r3!.revived).toBe(true);
+  expect(saint.r3!.saintReviveUsed).toBe(true);
+  killer.attackIn = 0; dying.hp = 1;
+  fight.step(.02);
+  expect(fight.units).not.toContain(dying);
+  const survivor = techniqueDuelist('friendly', 1, [72]);
+  survivor.r3!.seed = 137;
+  survivor.hp = 1; survivor.attackIn = 99;
+  const attacker = { ...killer, attackIn: 0 };
+  const second = arena(survivor, attacker);
+  second.step(.02);
+  expect(survivor.hp).toBe(survivor.maxHp);
+  const banner = techniqueDuelist('enemy', 2, [74], 'mace', false, 'battle_banner');
+  const evilAlly = techniqueDuelist('enemy', 3, [44]);
+  const ally = techniqueDuelist('friendly', 4, []);
+  ally.hp -= 10;
+  for (const unit of [saint, banner, evilAlly, ally]) unit.attackIn = 99;
+  const pulses = arena(saint, ally, banner, evilAlly);
+  advanceR3F(pulses, [.02], 3.1);
+  expect(ally.hp).toBe(ally.maxHp - 5);
+  expect(ally.r3!.temporaryHp).toBe(8);
+  expect(['tempo', 'crit', 'critDamage']).toContain(evilAlly.r3!.blessing?.kind);
+});
+
+test('Full72 D #19 #71 distinct enchant types open real additional damage and splash', () => {
+  const actor = techniqueDuelist('friendly', 0, [19, 71], 'mace', false, 'vital_charm',
+    ['fire_enchant_20', 'ice_enchant_21', 'electric_enchant_22']);
+  const target = { ...legacy('shield', 'enemy', 1, 480), speed: 0, attackIn: 99 };
+  const secondary = { ...legacy('shield', 'enemy', 2, 506), speed: 0, attackIn: 99 };
+  const fight = arena(actor, target, secondary);
+  fight.step(.02);
+  expect(fight.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'elemental-hit', unitId: 1, element: 'fire', amount: 4.9 }));
+  expect(secondary.hp).toBe(143);
+  expect(fight.cardEffects.events.filter(effect => effect.kind === 'elemental-hit' && effect.unitId === 2)).toHaveLength(3);
+});
+
+test('Batch 01 #67 validates its original accessory position, both charms, sockets and actual purchase', () => {
+  const entry = findSupportCard(magicResistance)!;
+  expect(entry.definition).toMatchObject({ sourceStt: 67, name: 'Kháng ma thuật', sourceType: 'Phụ kiện',
+    sourceRank: 'Siêu hiếm/Cực Phẩm', extraCost: 4, extraCooldown: .2 });
+  expect(SUPPORT_CARDS).toHaveLength(72);
+  for (const weapon of ACTIVE_WEAPONS) for (const accessory of [null, 'whetstone', 'vital_charm', 'swift_charm']) {
+    const plain = equipped(weapon.id, false, 'light_armor', accessory);
+    const draft: UnitBuild = { ...plain, cardSockets: { accessory: [magicResistance] } };
+    const allowed = accessory === 'vital_charm' || accessory === 'swift_charm';
+    expect(validateBuild(draft).valid).toBe(allowed);
+    expect(validateBuild({ ...plain, supportCardId: magicResistance }).valid).toBe(allowed);
+    if (allowed) {
+      const profile = compileBuild(draft);
+      expect([profile.cost, profile.cooldown]).toEqual([compileBuild(plain).cost + 4, +(compileBuild(plain).cooldown + .2).toFixed(3)]);
+      expect(profile.behavior).toEqual(compileBuild(plain).behavior);
+    }
+  }
+  const plain = equipped('mace', true, 'heavy_armor', 'vital_charm');
+  const correct: UnitBuild = { ...plain, cardSockets: { armor: ['fire_armor_48'], accessory: [magicResistance] } };
+  const battle = new Battle();
+  expect(battle.setCustomBuild(0, correct)).toBe(true);
+  for (const cardSockets of [{ armor: [magicResistance] }, { accessory: [magicResistance, 'fire_accessory_60'] },
+    { accessory: [magicResistance, magicResistance] }] as const) {
+    expect(battle.setCustomBuild(0, { ...correct, cardSockets })).toBe(false);
+  }
+  expect(validateBuild({ ...correct, equipment: { ...plain.equipment, socketRarity: { accessory: 'Siêu hiếm' } },
+    cardSockets: { accessory: [magicResistance, magicResistance] } }).valid).toBe(false);
+  expect(battle.getCustomProfile(0)).toEqual(compileBuild(correct));
+  battle.start();
+  for (const side of ['friendly', 'enemy'] as const) {
+    expect(battle.summon(side, 0)).toBe(true);
+    expect(battle.gold[side]).toBe(35);
+    expect(battle.cooldowns[side][0]).toBe(3);
+    expect(battle.summon(side, 0)).toBe(false);
+    expect(battle.gold[side]).toBe(35);
+  }
+});
+
+test('Batch 01 #67 amplifies the existing damage channel, preserving proc odds, physical damage and independent DoT', () => {
+  for (const schedule of r3Schedules) for (const side of ['friendly', 'enemy'] as const) {
+    const targetSide = side === 'friendly' ? 'enemy' : 'friendly';
+    for (const [element, enchant, armor, accessory, baseDamage] of [
+      ['fire', 'fire_enchant_20', 'fire_armor_48', 'fire_accessory_60', 3],
+      ['ice', 'ice_enchant_21', 'ice_armor_49', 'ice_accessory_61', 2],
+      ['electric', 'electric_enchant_22', 'electric_armor_50', 'electric_accessory_62', 2],
+      ['light', 'light_enchant_23', 'light_armor_51', 'light_accessory_63', 2],
+      ['dark', 'dark_enchant_24', 'dark_armor_52', 'dark_accessory_64', 2],
+    ] as const) for (const level of [0, 1, 2] as const) for (const hasNewCard of [false, true]) {
+      const b = new Battle();
+      expect(b.setCustomBuild(0, { ...equipped('mace', false, 'light_armor', 'vital_charm'),
+        equipment: { ...equipped('mace', false, 'light_armor', 'vital_charm').equipment, socketRarity: { accessory: 'Siêu hiếm' } },
+        cardSockets: { armor: level ? [armor] : ['regeneration_57'],
+          accessory: [...(hasNewCard ? [magicResistance] : []), ...(level === 2 ? [accessory] : [])] } })).toBe(true);
+      b.start();
+      expect(b.summon(targetSide, 0)).toBe(true);
+      const foe = { ...b.units[0], id: 1, x: targetSide === 'friendly' ? 452 : 480, speed: 0, attackIn: 99 };
+      const attacker = { ...elementUnit(side, 0, enchant), elementSeed: 3 }; // 1107 bp above the fire/timed-control proc thresholds with armor.
+      const duel = arena(attacker, foe);
+      duel.step(schedule[0]);
+      const resist = [0, .25, .4][level] * (hasNewCard ? 1.25 : 1);
+      const effective = Math.round(baseDamage * (1 - resist) * 100) / 100;
+      expect(foe.hp).toBeCloseTo(foe.maxHp - 19 - effective, 8);
+      const hits = duel.cardEffects.events;
+      expect(hits).toContainEqual(expect.objectContaining({ kind: 'elemental-hit', element, amount: effective }));
+      expect(hits.some(cue => cue.kind === 'resistance' && cue.prevented)).toBe(level > 0 && element !== 'light');
+      if (element === 'fire' && level === 1) {
+        for (let i = 0; i < 2; i++) {
+          attacker.attackIn = 0;
+          attacker.elementSeed = 137; // Effective proc with or without #67.
+          duel.step(schedule[0]);
+        }
+        expect(foe.burn).toHaveLength(2);
+        const hp = foe.hp;
+        attacker.attackIn = 99;
+        advanceR3F(duel, schedule, 1.1);
+        expect(hp - foe.hp).toBeCloseTo(hasNewCard ? 1.38 : 1.5, 8);
+      }
+    }
+  }
+});
+
+test('Batch 01 #67 preserves shield overflow, native splash and the shared Gold cap', () => {
+  const tank = equipped('mace', true, 'light_armor', 'vital_charm');
+  const b = new Battle();
+  expect(b.setCustomBuild(0, { ...tank, cardSockets: { armor: ['fire_armor_48'], accessory: [magicResistance] } })).toBe(true);
+  const max = equipped('war_hammer', true, 'heavy_armor', 'vital_charm');
+  expect(b.setCustomBuild(1, { ...max, equipment: { ...max.equipment,
+    socketRarity: { weapon: 'Truyền Thuyết', armor: 'Truyền Thuyết', accessory: 'Truyền Thuyết' } },
+    cardSockets: { weapon: ['fire_enchant_20', 'ice_enchant_21', 'light_enchant_23'],
+      armor: ['regeneration_57', 'fire_armor_48', 'ice_armor_49'],
+      accessory: [magicResistance, 'fire_accessory_60', 'ice_accessory_61'] } })).toBe(true);
+  expect(b.setCustomBuild(2, cardBuild(build('war_hammer'), 'fire_enchant_20'))).toBe(true);
+  b.start();
+  for (const side of ['friendly', 'enemy'] as const) {
+    b.gold[side] = DEMO.maxGold;
+    expect(b.getSideSlotProfile(side, 1).cost).toBe(134);
+    expect(b.summon(side, 1)).toBe(false);
+    expect(b.gold[side]).toBe(125);
+    expect(b.cooldowns[side][1]).toBe(0);
+  }
+  expect(b.units).toHaveLength(0);
+  expect(b.summon('enemy', 0)).toBe(true);
+  const target = { ...b.units[0], id: 1, x: 480, speed: 0, attackIn: 99, shieldHp: 5 };
+  const attacker = { ...elementUnit('friendly', 0, 'fire_enchant_20'), elementSeed: 7 };
+  const fight = arena(attacker, target);
+  fight.step(.02);
+  expect(target.shieldHp).toBe(0);
+  expect(target.hp).toBeCloseTo(target.maxHp - 16.06, 8);
+  attacker.attackIn = 0;
+  target.hp = 1;
+  fight.step(.02);
+  expect(fight.units).not.toContain(target);
+
+  expect(b.summon('friendly', 2)).toBe(true);
+  const hammer = Object.assign(b.units.at(-1)!, { id: 0, x: 452, speed: 0, engaged: true, elementSeed: 7 });
+  const primary = { ...legacy('shield', 'enemy', 1, 480), speed: 0, attackIn: 99 };
+  const secondary = { ...b.units[0], id: 2, x: 500, speed: 0, attackIn: 99 };
+  const splash = arena(hammer, primary, secondary);
+  splash.step(.02);
+  expect(primary.hp).toBe(primary.maxHp - 29);
+  expect(secondary.hp).toBe(secondary.maxHp);
+  expect(secondary.shieldHp).toBe(19);
+  expect(splash.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'resistance', unitId: 2, amount: .94 }));
+  expect(splash.cardEffects.events.filter(effect => effect.kind === 'elemental-hit').map(effect => effect.unitId)).toEqual([1, 2]);
+});
+
 test('R3-18 pays for mixed-card lineups in Solo and all three PvE modes and repeats on Replay', async ({}, info) => {
   const cards: NonNullable<UnitBuild['cardSockets']>[] = [
     { weapon: ['fire_enchant_20'], armor: ['fire_armor_48'], accessory: ['fire_accessory_60'] },
@@ -1604,8 +2084,8 @@ test('R2B catalog: all 43 source rows stay intact; 15 R2A, eight R2B, 20 catalog
   const added = ['pike','trident','morning_star','two_hand_mace','scimitar','falchion','short_sword','nodachi'];
   expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_r2a').map(w => w.id)).toEqual(original);
   expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_r2b').map(w => w.id)).toEqual(added);
-  expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'catalog_only')).toHaveLength(20);
-  expect(ACTIVE_WEAPONS.map(w => w.id)).toEqual(WEAPON_CATALOG.filter(w => w.implementationStatus !== 'catalog_only').map(w => w.id));
+  expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'catalog_only')).toHaveLength(16);
+  expect(ACTIVE_WEAPONS.map(w => w.id)).toEqual(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_r2a' || w.implementationStatus === 'active_r2b').map(w => w.id));
   const names = ['Spear – Thương','Lance – Kỵ thương','Pike – Trường thương','Javelin – Lao phóng','Estoc - Liễu kiếm','Ji - Kích','Đinh Ba','Lao móc','Stiletto - Dao đục','Club – Chùy gỗ','Mace – Chùy chiến','Morning Star - Chùy sao','War Hammer – Búa chiến','Pollaxe','Bec de Corbin','Flail- Chùy xích','Côn nhị khúc','Trường côn-Côn','Búa chiến cán dài','Chùy 2 tay','Arming Sword','Sabre – Kiếm cong','Scimitar','Falchion- - Đao','Katana-Taichi','Đoản kiếm','Machete','Rìu chiến- Battle Axe','Rìu','Mâu','Rìu cán dài-Bardiche','Longsword','Greatsword','Đại đao  ','Nodachi / Ōdachi','Cung','Nỏ','Quyền trượng','Đũa phép','Bùa chú/ Vật tổ','Cầu phép','Tinh Linh','Sách phép'];
   expect(WEAPON_CATALOG.map(w => w.sourceName)).toEqual(names);
   const groups: [number[], string | null][] = [
@@ -2368,8 +2848,8 @@ test.describe('R3B browser', () => {
     await expect(card).toBeEnabled();
     expect((await card.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator('#custom-stats')).toContainText('Giá 30 Vàng · CD 2.6s');
-    if (mobile) await card.selectOption(TEMP_R3A.id);
-    else { await card.focus(); await expect(card).toBeFocused(); await card.press('End'); }
+    if (!mobile) { await card.focus(); await expect(card).toBeFocused(); }
+    await card.selectOption(TEMP_R3A.id);
     await expect(card).toHaveValue(TEMP_R3A.id);
     await expect(page.locator('#support-card-note')).toContainText('Lan +4 sát thương tới lính địch phụ trong bán kính 32');
     await expect(page.locator('#support-card-price')).toContainText('30 → 42 Vàng · 2.6s → 3.1s CD triệu hồi. Phụ phí +12 Vàng / +0.5s CD.');
@@ -2469,8 +2949,8 @@ test.describe('R3C browser', () => {
     expect(await card.locator(`option[value="${TEMP_R3C.id}"]`).evaluate((option: HTMLOptionElement) => option.disabled)).toBe(true);
     await armor.selectOption('chain_armor');
     await card.selectOption(TEMP_R3A.id);
-    if (mobile) await card.selectOption(TEMP_R3C.id);
-    else { await card.focus(); await expect(card).toBeFocused(); await card.press('End'); }
+    if (!mobile) { await card.focus(); await expect(card).toBeFocused(); }
+    await card.selectOption(TEMP_R3C.id);
     await expect(card).toHaveValue(TEMP_R3C.id);
     await expect(page.locator('#support-card-note')).toContainText('Hồi 6 HP thân mỗi 3s từ khi triệu hồi. Thử nghiệm · Hạng nguồn Cực Phẩm (Giáp).');
     await expect(page.locator('#support-card-price')).toContainText('36 → 56 Vàng · 2.6s → 3.4s CD triệu hồi. Phụ phí +20 Vàng / +0.8s CD.');
@@ -3013,13 +3493,14 @@ test.describe('Visual Card Library V2', () => {
     const dialog = page.getByRole('dialog', { name: 'Thư viện thẻ' });
     const close = dialog.getByRole('button', { name: 'Đóng', exact: true });
     await expect(close).toBeFocused();
-    await expect(dialog).toContainText('18 thẻ thử nghiệm · 54 thẻ chưa triển khai');
-    await expect(picker.locator('option')).toHaveCount(19);
+    await expect(dialog).toContainText('72 thẻ thử nghiệm · 0 thẻ chưa triển khai');
+    await expect(picker.locator('option')).toHaveCount(73);
     const tiles = dialog.locator('[data-card-stt]');
     const ids = [20, 21, 22, 23, 24, 40, 41, 48, 49, 50, 51, 52, 57, 60, 61, 62, 63, 64];
-    expect(await tiles.evaluateAll(nodes => nodes.map(node => +(node.getAttribute('data-card-stt') ?? 0)))).toEqual(ids);
-    expect(new Set(await tiles.locator('strong').allTextContents()).size).toBe(18);
-    await expect(tiles.locator('[data-art="fallback"]')).toHaveCount(0);
+    expect(await tiles.evaluateAll(nodes => nodes.map(node => +(node.getAttribute('data-card-stt') ?? 0))))
+      .toEqual(SUPPORT_CARDS.map(card => card.definition.sourceStt).sort((a, b) => a - b));
+    await expect(tiles.locator('strong')).toHaveCount(72);
+    await expect(tiles.locator('[data-art="fallback"]')).toHaveCount(54);
     await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(ids.length);
     await expect(tiles.locator('img[loading="lazy"][alt=""]')).toHaveCount(ids.length);
     expect(await tiles.locator('strong').allTextContents()).toEqual([...SUPPORT_CARDS]
@@ -3035,20 +3516,22 @@ test.describe('Visual Card Library V2', () => {
 
     const category = dialog.getByRole('combobox', { name: 'Trang bị', exact: true });
     const search = dialog.getByRole('searchbox', { name: 'Tìm thẻ' });
-    for (const [position, count] of [['weapon', 7], ['armor', 6], ['accessory', 5]] as const) {
+    for (const position of CARD_POSITIONS) {
       await category.selectOption(position);
+      const count = SUPPORT_CARDS.filter(card => card.equipment.kind === position).length;
       await expect(tiles).toHaveCount(count);
       await expect(tiles.locator('[data-category="' + position + '"]')).toHaveCount(count);
       if (position === 'accessory') {
-        await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(count);
+        await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(5);
         await expect.poll(() => tiles.locator('img').evaluateAll(images =>
           images.every(image => (image as HTMLImageElement).naturalWidth === 448))).toBe(true);
-        await tiles.last().scrollIntoViewIfNeeded();
+        const illustrated = dialog.locator('[data-card-stt="64"]');
+        await illustrated.scrollIntoViewIfNeeded();
         const browseTop = await scroll.evaluate(node => node.scrollTop);
-        await tiles.last().click();
+        await illustrated.click();
         await expect(dialog.getByRole('heading', { name: '#64 Kháng phép (Bóng tối)' })).toBeFocused();
         await dialog.getByRole('button', { name: 'Danh sách thẻ' }).click();
-        await expect(tiles.last()).toBeFocused();
+        await expect(illustrated).toBeFocused();
         expect(await scroll.evaluate(node => node.scrollTop)).toBe(browseTop);
         await scroll.evaluate(node => { node.scrollTop = 0; });
         await dialog.screenshot({ path: info.outputPath(prefix + '-accessory-gallery.png') });
@@ -3821,6 +4304,129 @@ test('R3-18 seeded PvE replays the same combat, including card cues, on both ste
   }
 });
 
+test.describe('Batch 01 #67 browser', () => {
+  test.use({ hasTouch: true });
+  for (const mobile of [false, true]) test(mobile ? 'mobile' : 'desktop', async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+    await gotoAnalysis(page);
+    const activate = (selector: string) => mobile ? page.locator(selector).tap() : page.locator(selector).click();
+    const switchMode = async (mode: 'dev' | 'player') => {
+      await activate('#open-settings');
+      await page.locator(`input[name="ui-mode"][value="${mode}"]`).check();
+      await activate('#close-settings');
+      await expect(page.locator('body')).toHaveAttribute('data-ui-mode', mode);
+    };
+    await activate('#workshop summary');
+    for (const index of [1, 2, 3, 4]) {
+      await page.locator('#custom-slot').selectOption(String(index));
+      await page.locator('#custom-weapon').selectOption('club');
+      await page.locator('#custom-support-card').selectOption('fire_enchant_20');
+      await activate('#apply-custom');
+    }
+    await page.locator('#custom-slot').selectOption('0');
+    await switchMode('player');
+    await page.getByRole('tab', { name: 'Xưởng', exact: true }).click();
+    const equippedChoice = async (position: string, value: string) => {
+      await activate(`[data-equipment="${position}"]`);
+      await activate(`#equipment-choices [data-choice="${value}"]`);
+    };
+    await equippedChoice('weapon', 'mace');
+    await equippedChoice('armor', 'heavy_armor');
+    await equippedChoice('offhand', 'shield');
+    await equippedChoice('accessory', 'whetstone');
+    await activate('[data-inventory="cards"]');
+    const tile = page.locator('#inline-cards [data-card-stt="67"]');
+    await expect(tile).toBeDisabled();
+    await equippedChoice('accessory', 'vital_charm');
+    await activate('[data-inventory="cards"]');
+    await activate('#inline-cards [data-card-stt="48"]');
+    const detail = page.getByRole('button', { name: 'Chi tiết #67 Kháng ma thuật' });
+    await detail.click();
+    const library = page.locator('#card-library');
+    await expect(library.locator('#card-detail-art [data-art="fallback"] .card-art-icon')).toHaveText('◇');
+    await expect(library.locator('#card-detail-eligibility')).toContainText('Vital Charm, Swift Charm');
+    await expect(library.locator('#card-detail-play-effect')).toContainText('25% thành 31,25%');
+    await expect(library.locator('#card-detail-gold')).toHaveText('+4 Vàng');
+    await expect(library.locator('#card-detail-cd')).toHaveText('+0.2s');
+    await library.screenshot({ path: info.outputPath('library-67.png') });
+    await activate('#close-card-library');
+    await activate('#inline-cards [data-card-stt="67"]');
+    const slot = page.locator('#summon');
+    await expect(slot).not.toContainText('#67');
+    await expect(page.locator('#draft-status')).toContainText('Nháp chưa áp dụng');
+    await activate('#apply-custom');
+    await expect(slot.locator('.slot-card')).toContainText('#67 Kháng ma thuật');
+    await expect(slot.locator('.slot-price')).toHaveText('65 Vàng · 3s CD');
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath('workshop-67.png') });
+    await activate('#go-battle');
+    await activate('#play-start');
+    await activate('#summon');
+    const canvas = page.locator('#battlefield canvas');
+    const hit = await page.waitForFunction(() => {
+      const element = document.querySelector<HTMLCanvasElement>('#battlefield canvas')!;
+      const effect = JSON.parse(element.dataset.cardEffects ?? '[]').find((cue: CardEffect) =>
+        cue.kind === 'resistance' && cue.element === 'fire' && cue.side === 'friendly' && cue.amount === .94);
+      if (effect) Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      return effect;
+    }, undefined, { timeout: 18_000 });
+    await canvas.screenshot({ path: info.outputPath('combat-67.png') });
+    writeFileSync(info.outputPath('effect-67.json'), JSON.stringify(await hit.jsonValue(), null, 2) + '\n');
+    await switchMode('dev');
+    await expect(page.locator('#bot-slots .slot-card').first()).toContainText('#67');
+    await switchMode('player');
+    await expect(slot.locator('.slot-card')).toContainText('#67');
+    await activate('#play-replay');
+    await expect(page.locator('#gold')).toHaveText('100');
+    await expect(slot.locator('.slot-price')).toHaveText('65 Vàng · 3s CD');
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('Full72 E inline Core browser', () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) test(`${width}x${height}`, async ({ page }, info) => {
+    const errors = observe(page);
+    await page.setViewportSize({ width, height });
+    await page.goto('./');
+    const use = (selector: string) => width < 1000 ? page.locator(selector).tap() : page.locator(selector).click();
+    await use('#go-workshop');
+    await use('[data-equipment="weapon"]');
+    await use('#equipment-choices [data-choice="short_sword"]');
+    await use('[data-inventory="cards"]');
+    const list = page.locator('#inline-cards');
+    await list.getByRole('combobox', { name: 'Trang bị' }).selectOption('core');
+    await expect(list.locator('[data-card-stt]')).toHaveCount(19);
+    await use('#inline-cards [data-card-stt="9"]');
+    const socket = page.locator('[data-position="core"]');
+    await expect(socket).toContainText('#9 Kiếm sư');
+    await socket.getByRole('combobox').selectOption('Siêu hiếm');
+    await expect(socket).toContainText('1/2 ô');
+    await page.locator('#inline-cards').screenshot({ path: info.outputPath('library.png') });
+    await list.getByRole('combobox', { name: 'Trang bị' }).selectOption('weapon');
+    await use('#inline-cards [data-card-stt="25"]');
+    await expect(page.locator('#summon .slot-card')).not.toContainText('#9');
+    await use('#apply-custom');
+    await expect(page.locator('#summon .slot-card')).toContainText('#9 Kiếm sư');
+    await expect(page.locator('#summon .slot-price')).toHaveText('36 Vàng · 2.45s CD');
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath('workshop.png') });
+    await use('#go-battle');
+    await use('#play-start');
+    await use('#summon');
+    const canvas = page.locator('#battlefield canvas');
+    await page.waitForFunction(() => {
+      const events = document.querySelector<HTMLCanvasElement>('#battlefield canvas')?.dataset.cardEffects ?? '';
+      return events.includes('Độc −');
+    });
+    await canvas.screenshot({ path: info.outputPath('combat.png') });
+    await use('#play-replay');
+    await expect(page.locator('#gold')).toHaveText('100');
+    await expect(page.locator('#summon .slot-card')).toContainText('#25 Tẩm độc');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe('R3-18 Player and Dev views', () => {
   test.use({ hasTouch: true });
   for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'} keeps workshop and live combat through both views`, async ({ page }, info) => {
@@ -3934,13 +4540,13 @@ test.describe('R3-18 Player and Dev views', () => {
       await activate(page.locator(dev ? '#open-card-library' : '[data-inventory="cards"]'));
       const browser = dev ? library : page.locator('#inline-cards');
       const tiles = browser.locator('[data-card-stt]');
-      await expect(tiles).toHaveCount(18);
+      await expect(tiles).toHaveCount(72);
       await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(18);
       await expect(tiles.locator('img')).toHaveCount(18);
       const category = browser.getByRole('combobox', { name: 'Trang bị' });
       await category.selectOption('accessory');
-      await expect(tiles).toHaveCount(5);
-      await tiles.last().scrollIntoViewIfNeeded();
+      await expect(tiles).toHaveCount(SUPPORT_CARDS.filter(card => card.equipment.kind === 'accessory').length);
+      await browser.locator('[data-card-stt="64"]').scrollIntoViewIfNeeded();
       await expect.poll(() => tiles.locator('img').evaluateAll(nodes =>
         nodes.every(node => (node as HTMLImageElement).naturalWidth === 448))).toBe(true);
       await page.locator(dev ? '.card-library-scroll' : '#inventory-scroll').evaluate(node => { node.scrollTop = 0; });
@@ -4353,10 +4959,12 @@ test.describe('R2W1 visual integration', () => {
       await expect(page.locator('#summon')).toHaveAttribute('data-unit-type', 'sword');
     }
     await page.locator('[data-equipment="weapon"]').focus(); await page.keyboard.press('Enter');
-    await expect(page.locator('.equipment-choice')).toHaveCount(23);
+    await expect(page.locator('.equipment-choice')).toHaveCount(27);
     await expect(page.locator('#equipment-choices .equipment-picture canvas')).toHaveCount(22);
-    await expect(page.locator('.equipment-choice').filter({ hasText: 'Chưa có sprite' })).toHaveCount(1);
-    await expect(page.locator('[data-choice="bardiche"]')).toContainText('Chưa có sprite');
+    const fallbacks = page.locator('.equipment-choice').filter({ hasText: 'Chưa có sprite' });
+    await expect(fallbacks).toHaveCount(5);
+    expect((await fallbacks.evaluateAll(items => items.map(item => item.getAttribute('data-choice')))).sort())
+      .toEqual(['bardiche', 'hook_spear', 'javelin', 'spellbook', 'spirit']);
     const spear = page.locator('[data-choice="spear"]');
     await spear.focus(); await page.keyboard.press('Space');
     await expect(page.locator('[data-choice="spear"]')).toBeFocused();
@@ -5021,7 +5629,7 @@ test.describe('R2A production workshop', () => {
     const armors = ['heavy_armor','light_armor','chain_armor','','heavy_armor'];
     const accessories = ['vital_charm','whetstone','swift_charm','','vital_charm'];
     await expect(page.locator('#custom-armor option')).toHaveCount(4);
-    await expect(page.locator('#custom-accessory option')).toHaveCount(4);
+    await expect(page.locator('#custom-accessory option')).toHaveCount(6);
     for (let i=0;i<5;i++) {
       await page.locator('#custom-slot').selectOption(String(i));
       await page.locator('#custom-offhand').selectOption('shield');
@@ -5202,8 +5810,8 @@ test.describe('R2A production workshop', () => {
   test('R2B mobile grouped select, special previews, draft/apply/replay/setup and keyboard/touch', async ({ page }) => {
     const errors=observe(page);await page.setViewportSize({width:390,height:844});await gotoAnalysis(page);
     await page.locator('#workshop summary').focus();await page.keyboard.press('Enter');
-    await expect(page.locator('#custom-weapon optgroup')).toHaveCount(5);
-    await expect(page.locator('#custom-weapon option')).toHaveCount(23);
+    await expect(page.locator('#custom-weapon optgroup')).toHaveCount(6);
+    await expect(page.locator('#custom-weapon option')).toHaveCount(27);
     await page.locator('#custom-slot').selectOption('3');
     await page.locator('#custom-weapon').selectOption('spear');
     await expect(page.locator('#custom-behavior')).toContainText('Tự lùi 48/s');
@@ -5256,7 +5864,7 @@ test.describe('R2A production workshop', () => {
     const errors = observe(page); await gotoAnalysis(page);
     await expect(page.locator('#workshop')).not.toHaveAttribute('open');
     await page.locator('#workshop summary').click();
-    await expect(page.locator('#custom-weapon option')).toHaveCount(23);
+    await expect(page.locator('#custom-weapon option')).toHaveCount(27);
     const slot = i % 5;
     await page.locator('#custom-slot').selectOption(String(slot));
     await page.locator('#custom-weapon').selectOption(weapon.id);

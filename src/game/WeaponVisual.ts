@@ -313,6 +313,8 @@ export class WeaponRig {
     this.shield.fillStyle(0xe0c78f).fillCircle(0, 0, 2.5);
     this.root.add([this.team, this.rearArmor, this.weapon, this.actor, this.equipmentFront, this.mainHand, this.supportHand, this.shield]);
   }
+  setWeaponHeld(held: boolean): void { this.weapon.setVisible(held); }
+
   setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', showShield = false, side?: 'friendly' | 'enemy',
     appearanceId: AppearanceId = DEFAULT_APPEARANCE, equipment?: VisualEquipment, status?: ElementalTint): void {
     const v = WEAPON_VISUALS[id];

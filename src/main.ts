@@ -7,8 +7,8 @@ import { WEAPON_VISUALS, hasWeaponVisual } from './game/WeaponVisual';
 import { APPEARANCES, DEFAULT_APPEARANCE, appearanceName } from './game/Appearance';
 import type { AppearanceId } from './game/Appearance';
 import { CHARACTER_VISUALS } from './game/CharacterVisual';
-import { ACTIVE_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, describeCombatBehavior } from './game/WeaponCatalog';
-import { CARD_POSITIONS, compileBuild, findSupportCard, HP_REGEN_INTERVAL, profileCards, socketLimit, socketsOf, supportsCard, SUPPORT_CARDS, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES } from './game/UnitBuild';
+import { BUILD_WEAPONS as ACTIVE_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, describeCombatBehavior } from './game/WeaponCatalog';
+import { BUILD_ACCESSORIES as TEMP_R2D_ACCESSORIES, CARD_POSITIONS, compileBuild, findSupportCard, HP_REGEN_INTERVAL, profileCards, SOCKET_CAPACITY, socketLimit, socketsOf, supportsCard, SUPPORT_CARDS, TEMP_R2D_ARMORS } from './game/UnitBuild';
 import type { CardPosition, EquipmentRarities, SupportCardId } from './game/UnitBuild';
 import type { CompiledUnitProfile, UnitBuild } from './game/UnitBuild';
 import './style.css';
@@ -226,8 +226,8 @@ const customSupportCard = element<HTMLSelectElement>('custom-support-card');
 const cardName = (card: NonNullable<CompiledUnitProfile['supportCard']>) => `#${card.sourceStt} ${card.name}`;
 const playEffect = (description: string) => description.replace(/\bTEMP_R3[A-Z0-9_]* · /g, '').replace('stack thiêu đốt', 'lượt thiêu đốt');
 const socketList = element<HTMLUListElement>('card-sockets');
-const positionLabels = { weapon: 'Vũ khí', armor: 'Giáp', accessory: 'Phụ kiện' } as const;
-const positionControls = { weapon: customWeapon, armor: customArmor, accessory: customAccessory } as const;
+const positionLabels = { weapon: 'Vũ khí', armor: 'Giáp', accessory: 'Phụ kiện', core: 'Nhân vật lõi' } as const;
+const positionControls = { weapon: customWeapon, armor: customArmor, accessory: customAccessory, core: undefined } as const;
 let draftSockets: Partial<Record<CardPosition, SupportCardId[]>> = {};
 let draftRarity: EquipmentRarities = {};
 let pickerCard: SupportCardId | undefined;
@@ -488,7 +488,7 @@ const summaries = Array.from({ length: 5 }, (_, slot) => {
   element('slot-summaries').append(button);
   return button;
 });
-for (const family of ['one_hand_slash', 'one_hand_pierce', 'one_hand_blunt', 'polearm', 'two_hand_heavy'] as const) {
+for (const family of ['one_hand_slash', 'one_hand_pierce', 'one_hand_blunt', 'polearm', 'two_hand_heavy', 'magic'] as const) {
   const group = document.createElement('optgroup');
   group.label = FAMILY_LABELS[family];
   for (const weapon of ACTIVE_WEAPONS.filter(item => item.animationFamily === family)) {
@@ -562,7 +562,8 @@ function initCardLibrary(): () => void {
     './assets/cards/card-062-khang-phep-dien-phu-kien.png', './assets/cards/card-063-khang-phep-anh-sang-phu-kien.png',
     './assets/cards/card-064-khang-phep-bong-toi-phu-kien.png',
   ], { eager: true, query: '?url', import: 'default' });
-  const glyphs = { fire: '♨', ice: '❄', electric: 'ϟ', light: '✦', dark: '☾', shockwave: '◉', lifesteal: '♥', regeneration: '✚' };
+  const glyphs = { fire: '♨', ice: '❄', electric: 'ϟ', light: '✦', dark: '☾', shockwave: '◉', lifesteal: '♥', regeneration: '✚', magic_resistance: '◇' };
+  const techniqueGlyphs = { core: '♟', weapon: '⚔', armor: '▣', accessory: '◇' };
   let origin: HTMLButtonElement | undefined;
   let browseTop = 0;
 
@@ -587,7 +588,7 @@ function initCardLibrary(): () => void {
       const icon = document.createElement('span');
       icon.className = 'card-art-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = glyphs[motif as keyof typeof glyphs];
+      icon.textContent = card.kind === 'technique' ? techniqueGlyphs[card.equipment.kind] : glyphs[motif as keyof typeof glyphs];
       art.replaceChildren(icon);
       caption.textContent = missing ? 'Icon dự phòng · Ảnh V2 chưa khả dụng' : 'Icon dự phòng';
     };
@@ -625,7 +626,11 @@ function initCardLibrary(): () => void {
       : definition.sourceStt === 57 ? 'TEMP_R3C · ' : '';
     element('card-detail-effect').textContent = legacy + card.description + regen;
     element('card-detail-play-effect').textContent = playEffect(card.description) + (regen ? ' Cộng vào nhịp hồi HP chung.' : '');
-    const requirement = card.kind === 'enchant' ? `Vũ khí chính · ${ACTIVE_WEAPONS.length} mẫu đang hoạt động`
+    const requirement = card.kind === 'technique' && equipment.kind !== 'weapon'
+      ? equipment.kind === 'core' ? positionLabels.core : equipment.kind === 'armor' ? 'Có Giáp' : card.description.split(' · ')[1]
+      : card.kind === 'magic_resistance' ? TEMP_R2D_ACCESSORIES.filter(item =>
+      supportsCard(card, weapon, draft.equipment.armor, item.id)).map(item => item.name).join(', ')
+      : card.kind === 'enchant' ? `Vũ khí chính · ${card.equipment.ids.length} mẫu đã hỗ trợ`
       : equipment.kind === 'weapon'
       ? ACTIVE_WEAPONS.filter(item => supportsCard(card, item, undefined)).map(item =>
         WEAPON_CATALOG.find(source => source.id === item.id)!.sourceName).join(', ')
@@ -633,7 +638,7 @@ function initCardLibrary(): () => void {
     element('card-detail-eligibility').textContent = `Điều kiện gắn · ${requirement}`;
     element('card-detail-gold').textContent = `+${definition.extraCost} Vàng`;
     element('card-detail-cd').textContent = `+${definition.extraCooldown}s`;
-    const fits = supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory);
+    const fits = supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory, draft.equipment.offHand.kind === 'shield');
     const equipped = profileCards(profile).some(entry => entry.id === definition.id);
     const attachedHere = draftSockets[equipment.kind] ?? [];
     const replacing = attachedHere.length >= socketLimit(draftRarity[equipment.kind])
@@ -659,7 +664,7 @@ function initCardLibrary(): () => void {
     const query = fold(search.value).replace(/^#\s*/, '');
     const draft = draftBuild();
     const weapon = ACTIVE_WEAPONS.find(item => item.id === draft.equipment.mainHand);
-    const fits = (card: Entry) => supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory);
+    const fits = (card: Entry) => supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory, draft.equipment.offHand.kind === 'shield');
     const visible = cards.filter(card => (!category.value || card.equipment.kind === category.value)
       && (!compatible.checked || fits(card)) && fold(cardName(card.definition)).includes(query));
     element('card-library-empty').hidden = visible.length > 0;
@@ -743,7 +748,7 @@ function initCardLibrary(): () => void {
 }
 
 function renderSockets(): void {
-  const rows = CARD_POSITIONS.filter(position => positionControls[position].value && cardOptions
+  const rows = CARD_POSITIONS.filter(position => (position === 'core' || positionControls[position]?.value) && cardOptions
     .some(({ card, option }) => card.equipment.kind === position && !option.disabled));
   socketList.hidden = rows.length === 0;
   socketList.replaceChildren(...rows.map(position => {
@@ -775,7 +780,19 @@ function renderSockets(): void {
       });
       chips.append(remove);
     }
-    row.append(title, chips);
+    const rarity = document.createElement('select');
+    rarity.setAttribute('aria-label', `Hạng vật phẩm · ${positionLabels[position]}`);
+    for (const rank of Object.keys(SOCKET_CAPACITY)) rarity.add(new Option(rank, rank));
+    rarity.value = draftRarity[position] ?? 'Thường';
+    rarity.addEventListener('change', () => {
+      if (battle.phase !== 'ready') return;
+      const value = rarity.value as keyof typeof SOCKET_CAPACITY;
+      draftRarity = { ...draftRarity, [position]: value };
+      if (ids.length > socketLimit(value)) draftSockets[position] = ids.slice(0, socketLimit(value));
+      reviseDraft();
+      socketList.querySelector<HTMLSelectElement>(`[data-position="${position}"] select`)?.focus({ preventScroll: true });
+    });
+    row.append(title, rarity, chips);
     return row;
   }));
 }
@@ -784,12 +801,12 @@ function previewBuild(): string {
   const fixed = weapon.gripClass !== 'one_hand';
   customOffhand.querySelector<HTMLOptionElement>('option[value="shield"]')!.disabled = fixed;
   if (fixed) customOffhand.value = 'empty';
-  for (const { card, option } of cardOptions) option.disabled = !supportsCard(card, weapon, customArmor.value, customAccessory.value);
+  for (const { card, option } of cardOptions) option.disabled = !supportsCard(card, weapon, customArmor.value, customAccessory.value, customOffhand.value === 'shield');
   customSupportCard.disabled = cardOptions.every(({ option }) => option.disabled);
   const removals: string[] = [];
   for (const position of CARD_POSITIONS) for (const id of draftSockets[position] ?? []) {
     const card = findSupportCard(id)!;
-    if (!supportsCard(card, weapon, customArmor.value, customAccessory.value)) {
+    if (!supportsCard(card, weapon, customArmor.value, customAccessory.value, customOffhand.value === 'shield')) {
       removeDraftCard(id);
       removals.push(card.draftRemoval);
       if (customSupportCard.value === id) customSupportCard.value = '';
@@ -823,7 +840,8 @@ function previewBuild(): string {
     ? `Không thẻ → Có thẻ · ${plain.cost} → ${p.cost} Vàng · ${plain.cooldown}s → ${p.cooldown}s CD triệu hồi. Phụ phí ${surcharge} CD.` : '';
   const goldWarning = element('build-gold-warning');
   goldWarning.hidden = p.cost <= DEMO.maxGold;
-  goldWarning.textContent = goldWarning.hidden ? '' : `Giá vượt trần ${DEMO.maxGold} Vàng. Không thể triệu hồi cấu hình này.`;
+  goldWarning.textContent = goldWarning.hidden ? ''
+    : `Cần tích ${p.cost} Vàng. Khi vào trận, hai phe dùng chung trần đủ mua build đắt nhất.`;
   document.querySelectorAll<HTMLButtonElement>('[data-appearance]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.appearance === p.appearanceId)));
   element('grip-note').textContent = p.gripMode === 'fixed_two_hand' ? 'Vũ khí hai tay cố định · chiếm cả hai tay, không mang Khiên; không cộng thêm 30%.'
     : p.gripMode === 'two_hand_grip' ? 'Cầm hai tay (+30% damage vũ khí) · không mang Khiên.'
@@ -1010,7 +1028,7 @@ const slots = { friendly: prepareSlots('friendly'), enemy: prepareSlots('enemy')
 const gold = element('gold');
 const botGold = element('bot-gold');
 const botChoice = element('bot-choice');
-document.querySelectorAll('.gold-readout small').forEach(label => { label.textContent = `+${DEMO.goldPerSecond} / giây · tối đa ${DEMO.maxGold}`; });
+const goldLimits = document.querySelectorAll('.gold-readout small');
 const status = element('battle-status');
 const event = element('battle-event');
 const allies = element('allies');
@@ -1042,6 +1060,10 @@ function updateUi(): void {
   previousUi = ui;
   gold.textContent = String(Math.floor(battle.gold.friendly));
   botGold.textContent = String(Math.floor(battle.gold.enemy));
+  goldLimits.forEach(label => {
+    const text = `+${DEMO.goldPerSecond} / giây · tối đa ${battle.goldLimit}`;
+    if (label.textContent !== text) label.textContent = text;
+  });
   botChoice.textContent = battle.botChoice ? `Bot: ${battle.getSideSlotProfile('enemy', battle.botChoice.slot).name} · ${battle.botChoice.reason}` : 'Bot chưa triệu hồi.';
   allies.textContent = String(friendlyCount);
   hits.textContent = String(battle.hits);

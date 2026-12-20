@@ -1,7 +1,8 @@
-import { ACTIVE_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, compileCombatBehavior } from './WeaponCatalog';
+import { ACTIVE_WEAPONS, BUILD_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, compileCombatBehavior } from './WeaponCatalog';
 import type { AnimationFamily, WeaponDefinition, CombatBehavior } from './WeaponCatalog';
 import { DEFAULT_APPEARANCE, isAppearanceId } from './Appearance';
 import type { AppearanceId } from './Appearance';
+import { activeFactions, FULL72_CARDS, meetsTechniqueRequirement } from './Full72Cards';
 
 // Experimental numbers, not the source author's balance data.
 export const TEMP_R2A_CORE = Object.freeze({ id: 'infantry_demo', name: 'Bộ Binh demo', hp: 60, speed: 85, damagePhysical: 0, cost: 10 });
@@ -52,6 +53,12 @@ export const TEMP_R3_ALIGN = Object.freeze({
   curseHealReduction: 10,
   resistanceAggregation: 'additive',
 });
+// OPEN_OWNER_APPROVAL: use the existing elemental damage resistance instead of a new MDEF stat.
+export const TEMP_R3_BATCH_01 = Object.freeze({
+  id: 'magic_resistance_67', sourceStt: 67, name: 'Kháng ma thuật', sourceRank: 'Siêu hiếm/Cực Phẩm', sourceType: 'Phụ kiện',
+  sourceEffect: 'Tăng cường tương đối kháng phép của chủ sở hữu ',
+  damageResistanceBonusPercent: 25, extraCost: 4, extraCooldown: .2,
+} as const);
 export const HP_REGEN_INTERVAL = 3;
 export const RESISTANCE_CAP = 80;
 export const ELEMENT_RULES = Object.freeze({
@@ -130,6 +137,13 @@ export const SUPPORT_CARDS = Object.freeze([
   resistanceCard('light_accessory_63', 63, 'light', 'accessory', LIGHT_RESIST_SOURCE),
   resistanceCard('dark_accessory_64', 64, 'dark', 'accessory', DARK_RESIST_SOURCE),
   Object.freeze({
+    kind: 'magic_resistance', definition: TEMP_R3_BATCH_01,
+    equipment: Object.freeze({ kind: 'accessory', ids: Object.freeze(['vital_charm', 'swift_charm']) }),
+    incompatible: 'Kháng ma thuật cần Vital Charm hoặc Swift Charm.',
+    draftRemoval: 'Đã bỏ Kháng ma thuật khỏi nháp vì thiếu Vital Charm hoặc Swift Charm.',
+    description: `TEMP_R3_BATCH_01 · Tăng ${TEMP_R3_BATCH_01.damageResistanceBonusPercent}% giá trị kháng sát thương nguyên tố đang có (25% thành 31,25%), tối đa ${RESISTANCE_CAP}%. Cần thêm thẻ Kháng phép cùng hệ để có tác dụng. Tỉ lệ dính hiệu ứng giữ nguyên.`,
+  } as const),
+  Object.freeze({
     kind: 'shockwave', definition: TEMP_R3A,
     equipment: Object.freeze({ kind: 'weapon', ids: Object.freeze(['club', 'mace', 'morning_star']), oneHandOnly: true }),
     incompatible: 'Chấn động chỉ gắn cho Club, Mace và Morning Star.',
@@ -143,11 +157,12 @@ export const SUPPORT_CARDS = Object.freeze([
     draftRemoval: 'Đã bỏ Tái tạo khỏi nháp vì thiếu Giáp.',
     description: `Hồi ${TEMP_R3C.regeneration.hp} HP thân mỗi ${TEMP_R3C.regeneration.interval}s từ khi triệu hồi.`,
   } as const),
+  ...FULL72_CARDS,
 ]);
 type SupportCardEntry = typeof SUPPORT_CARDS[number];
 type SupportCard = SupportCardEntry['definition'];
 export type SupportCardId = SupportCard['id'];
-export const CARD_POSITIONS = ['weapon', 'armor', 'accessory'] as const;
+export const CARD_POSITIONS = ['weapon', 'armor', 'accessory', 'core'] as const;
 export type CardPosition = typeof CARD_POSITIONS[number];
 export const SOCKET_CAPACITY = Object.freeze({ 'Thường': 1, 'Hiếm': 1, 'Siêu hiếm': 2, 'Truyền Thuyết': 3 } as const);
 export type EquipmentRarity = keyof typeof SOCKET_CAPACITY;
@@ -166,10 +181,19 @@ export const TEMP_R2D_ARMORS = Object.freeze([
   Object.freeze({ id: 'chain_armor', name: 'Chain Armor', hp: 18, cost: 6, speed: -6 }),
   Object.freeze({ id: 'heavy_armor', name: 'Heavy Armor', hp: 32, cost: 11, speed: -12 }),
 ]);
-export function supportsCard(card: SupportCardEntry, weapon: WeaponDefinition | undefined, armor: unknown, accessory?: unknown): boolean {
+export function supportsCard(card: SupportCardEntry, weapon: WeaponDefinition | undefined, armor: unknown, accessory?: unknown, shield = false): boolean {
+  if (card.kind === 'technique') {
+    return Boolean(weapon && meetsTechniqueRequirement(card.equipment.requirement, weapon, accessory)
+      && (card.definition.sourceStt !== 8 || shield)
+      && (card.definition.sourceStt !== 71 || meetsTechniqueRequirement('enchantable', weapon, accessory))
+      && (card.equipment.kind !== 'weapon' || weapon.id !== 'spirit' || card.equipment.requirement === 'healing')
+      && (card.equipment.kind !== 'armor' || TEMP_R2D_ARMORS.some(item => item.id === armor))
+      && (card.equipment.kind !== 'accessory' || BUILD_ACCESSORIES.some(item => item.id === accessory)));
+  }
   const requirement = card.equipment;
+  if (card.kind === 'magic_resistance') return card.equipment.ids.some(id => id === accessory);
   if (requirement.kind === 'armor') return TEMP_R2D_ARMORS.some(item => item.id === armor);
-  if (requirement.kind === 'accessory') return TEMP_R2D_ACCESSORIES.some(item => item.id === accessory);
+  if (requirement.kind === 'accessory') return BUILD_ACCESSORIES.some(item => item.id === accessory);
   if (requirement.kind !== 'weapon') return false;
   if (card.kind === 'enchant') return weapon !== undefined && card.equipment.ids.includes(weapon.id);
   return weapon !== undefined && weapon.behavior.kind === 'single_target'
@@ -180,6 +204,10 @@ export const TEMP_R2D_ACCESSORIES = Object.freeze([
   Object.freeze({ id: 'vital_charm', name: 'Vital Charm', hp: 12, cost: 4, speed: 0, damage: 0, cooldown: 0 }),
   Object.freeze({ id: 'swift_charm', name: 'Swift Charm', hp: 0, cost: 4, speed: 8, damage: 0, cooldown: 0 }),
   Object.freeze({ id: 'whetstone', name: 'Whetstone', hp: 0, cost: 5, speed: 0, damage: 4, cooldown: .2 }),
+]);
+export const BUILD_ACCESSORIES = Object.freeze([...TEMP_R2D_ACCESSORIES,
+  Object.freeze({ id: 'battle_banner', name: 'Cờ hiệu', hp: 0, cost: 4, speed: 0, damage: 0, cooldown: 0 }),
+  Object.freeze({ id: 'wolf_mount', name: 'Sói cưỡi', hp: 0, cost: 12, speed: 0, damage: 0, cooldown: .25 }),
 ]);
 export interface EquipmentLoadout {
   readonly mainHand: string | null;
@@ -261,24 +289,27 @@ export function validateBuild(build: unknown): Readonly<{ valid: boolean; errors
   const equipment = safeBuild?.equipment;
   const safeEquipment = object(equipment) && hasOnly(equipment, equipmentKeys) ? equipment : undefined;
   if (!safeEquipment) errors.push('Trang bị không hợp lệ.');
-  for (const [key, catalog] of [['armor', TEMP_R2D_ARMORS], ['accessory', TEMP_R2D_ACCESSORIES]] as const) {
+  for (const [key, catalog] of [['armor', TEMP_R2D_ARMORS], ['accessory', BUILD_ACCESSORIES]] as const) {
     if (safeEquipment && Object.hasOwn(safeEquipment, key) && safeEquipment[key] !== null
       && !catalog.some(item => item.id === safeEquipment[key])) errors.push(`Trang bị ${key} không hợp lệ.`);
   }
-  const weapon = safeEquipment ? ACTIVE_WEAPONS.find(item => item.id === safeEquipment.mainHand) : undefined;
-  if (!weapon) errors.push(`Tay chính phải là một trong ${ACTIVE_WEAPONS.length} vũ khí đang hoạt động.`);
+  const weapon = safeEquipment ? BUILD_WEAPONS.find(item => item.id === safeEquipment.mainHand) : undefined;
+  const off = safeEquipment?.offHand;
+  const shield = object(off) && Object.getOwnPropertyDescriptor(off, 'kind')?.value === 'shield';
+  if (!weapon) errors.push(`Tay chính phải là một trong ${BUILD_WEAPONS.length} vũ khí đang hoạt động.`);
   const rarity = safeEquipment?.socketRarity;
   const safeRarity = object(rarity) && hasOnly(rarity, CARD_POSITIONS) ? rarity : undefined;
   if (safeEquipment && Object.hasOwn(safeEquipment, 'socketRarity')) {
     if (!safeRarity || CARD_POSITIONS.some(position => Object.hasOwn(safeRarity, position)
-      && (!isEquipmentRarity(safeRarity[position]) || !(position === 'weapon' ? weapon : safeEquipment[position])))) {
+      && (!isEquipmentRarity(safeRarity[position]) || !(position === 'weapon' ? weapon
+        : position === 'core' ? safeBuild?.coreId === TEMP_R2A_CORE.id : safeEquipment[position])))) {
       errors.push('Hạng ô thẻ phải thuộc món trang bị hiện có.');
     }
   }
   if (safeBuild && Object.hasOwn(safeBuild, 'supportCardId')) {
     const card = findSupportCard(safeBuild.supportCardId);
     if (!card) errors.push('Thẻ không hợp lệ.');
-    else if (!supportsCard(card, weapon, safeEquipment?.armor, safeEquipment?.accessory)) errors.push(card.incompatible);
+    else if (!supportsCard(card, weapon, safeEquipment?.armor, safeEquipment?.accessory, shield)) errors.push(card.incompatible);
   }
   if (safeBuild && Object.hasOwn(safeBuild, 'cardSockets')) {
     const sockets = safeBuild.cardSockets;
@@ -292,11 +323,10 @@ export function validateBuild(build: unknown): Readonly<{ valid: boolean; errors
       for (const id of ids) {
         const card = findSupportCard(id);
         if (!card || card.equipment.kind !== position) errors.push('Thẻ phải đúng loại trang bị.');
-        else if (!supportsCard(card, weapon, safeEquipment?.armor, safeEquipment?.accessory)) errors.push(card.incompatible);
+        else if (!supportsCard(card, weapon, safeEquipment?.armor, safeEquipment?.accessory, shield)) errors.push(card.incompatible);
       }
     }
   }
-  const off = safeEquipment?.offHand;
   if (!object(off) || !hasOnly(off, ['kind', 'weaponId', 'shieldId'])) errors.push('Phải chọn tay phụ Trống hoặc Khiên.');
   else if (off.kind === 'weapon') errors.push('Dual wield chưa triển khai.');
   else if (off.kind === 'empty' && hasOnly(off, ['kind'])) { /* valid empty hand */ }
@@ -309,7 +339,7 @@ export function validateBuild(build: unknown): Readonly<{ valid: boolean; errors
 export function compileBuild(build: UnitBuild): CompiledUnitProfile {
   const validation = validateBuild(build);
   if (!validation.valid) throw new RangeError(validation.errors.join(' '));
-  const weapon = ACTIVE_WEAPONS.find(item => item.id === build.equipment.mainHand) as WeaponDefinition;
+  const weapon = BUILD_WEAPONS.find(item => item.id === build.equipment.mainHand) as WeaponDefinition;
   const cardId = Object.hasOwn(build, 'supportCardId') ? build.supportCardId : undefined;
   const supportCard = findSupportCard(cardId)?.definition;
   const cardSockets = build.cardSockets && Object.freeze(Object.fromEntries(CARD_POSITIONS
@@ -322,7 +352,7 @@ export function compileBuild(build: UnitBuild): CompiledUnitProfile {
   const gripMode: GripMode = weapon.gripClass !== 'one_hand' ? 'fixed_two_hand'
     : !shield && weapon.canTwoHandGrip ? 'two_hand_grip' : 'one_hand';
   const armor = TEMP_R2D_ARMORS.find(item => item.id === build.equipment.armor);
-  const accessory = TEMP_R2D_ACCESSORIES.find(item => item.id === build.equipment.accessory);
+  const accessory = BUILD_ACCESSORIES.find(item => item.id === build.equipment.accessory);
   const weaponBase = weapon.damagePhysicalWeapon + (accessory?.damage ?? 0);
   // Whetstone enters the base before grip rounding; core and splash stay separate.
   const weaponDamage = Math.round(weaponBase * (gripMode === 'two_hand_grip' ? TEMP_R2A_TWO_HAND_MULTIPLIER : 1));
@@ -336,12 +366,16 @@ export function compileBuild(build: UnitBuild): CompiledUnitProfile {
     ...(build.equipment.socketRarity ? { socketRarity: Object.freeze({ ...build.equipment.socketRarity }) } : {}),
   }) });
   const source = WEAPON_CATALOG.find(item => item.id === weapon.id)!;
+  const cardNumbers = cards.map(card => card.sourceStt);
+  const faction = activeFactions(cardNumbers);
+  const factionHp = (faction.hero && cardNumbers.includes(58)) || (faction.evil && cardNumbers.includes(59)) ? 9 : 0;
+  const sharedMountHp = accessory?.id === 'wolf_mount' && cardNumbers.includes(70) ? 15 : 0;
   const behavior = compileCombatBehavior(weapon.behavior);
   if (behavior.kind === 'support_retreat' && behavior.kiteDistance >= weapon.attackRange) throw new RangeError('Retreat threshold must be inside attack range');
   return Object.freeze({ build: snapshot, appearanceId: (build.appearanceId ?? DEFAULT_APPEARANCE) as AppearanceId,
     weaponId: weapon.id, family: weapon.animationFamily, gripMode,
     name: `Thử · ${source.sourceName}`, mark: weapon.mark, role: `${FAMILY_LABELS[weapon.animationFamily]} · ${weapon.roleNote ?? 'Thử nghiệm'}`,
-    hp: TEMP_R2A_CORE.hp + (armor?.hp ?? 0) + (accessory?.hp ?? 0), shieldHp: shield ? TEMP_R2A_SHIELD.hp : 0,
+    hp: TEMP_R2A_CORE.hp + (armor?.hp ?? 0) + (accessory?.hp ?? 0) + factionHp + sharedMountHp, shieldHp: shield ? TEMP_R2A_SHIELD.hp : 0,
     damagePhysicalCore: TEMP_R2A_CORE.damagePhysical, damagePhysicalWeaponBase: weaponBase,
     damagePhysicalWeapon: weaponDamage, weaponBonus: weaponDamage - weaponBase,
     damage: TEMP_R2A_CORE.damagePhysical + weaponDamage,

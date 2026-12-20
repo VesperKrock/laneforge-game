@@ -1,12 +1,14 @@
 # Roadmap LaneForge — Modular Unit + Weapon System
 
-## R3 Preview 18/72 — Owner duyệt phát hành thử nghiệm
+## R3 FULL72 Preview — Owner duyệt playtest
+
+72 thẻ nguồn có gameplay, gồm ô Lõi, trạng thái, phép, hỗ trợ và vòng đời. Có 18 ảnh từ Preview trước cùng icon cho 54 thẻ còn lại. `BALANCE_HOLD` vẫn còn hiệu lực. [Luật và hướng dẫn](SPELL_CARDS.md)
+
+## R3 Preview 18/72 — Mốc lịch sử
 
 18 thẻ thử nghiệm có đủ artwork. Giao diện **Chơi** có ba tab Chuẩn bị, Xưởng và Chiến đấu. **Phân tích** hiển thị toàn trang cùng thông tin kỹ thuật. Hai giao diện dùng chung đội hình, nháp, tiến trình PvE và trận đang diễn ra.
 
 Solo Mirror dùng cùng năm build đã áp dụng. Ba ải PvE chọn đội Bot riêng từ bốn biến thể theo seed và giữ đội đó khi Chơi lại. Về chuẩn bị rồi Bắt đầu sẽ chọn seed mới. Hệ thẻ và roster thử nghiệm còn `BALANCE_HOLD`. Sốc nhiệt tắt mặc định.
-
-**R3 Complete 72/72** còn mở. 54 thẻ còn lại, ánh xạ hạng và cân bằng cuối cần quyết định riêng. Lịch sử R4 public được ghi bên dưới.
 
 ## R4A–R4D — PUBLIC `552abf71d6c426de8707fae2515f1e131fe6f05d`
 

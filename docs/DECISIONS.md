@@ -214,6 +214,12 @@ Security Gate `PASS_HEURISTIC`: 26 candidate / 26 tracked / 17 ignore checks / 0
 - **TEMP** gồm bốn tổ hợp roster một ải, các giá trị thử nghiệm của 18 thẻ và mọi đánh giá sức mạnh giữa roster. `BALANCE_HOLD` giữ nguyên.
 - **OPEN** gồm hạng và ánh xạ món, 54 thẻ ngoài R3 Preview, cân bằng chính thức và điều kiện phát hành R3 Complete 72/72. Owner đã duyệt phát hành R3 Preview để chơi thử.
 
+## R3 FULL72 Preview · DECISION thử nghiệm
+
+- Owner ủy quyền chọn cơ chế và số thử nghiệm cho các thẻ còn lại. Giữ danh tính nguồn, phân biệt Choáng và Tê liệt, giữ #67 hiện tại, #57 +8 Vàng và Thermal Shock tắt mặc định.
+- Dùng một ô Lõi riêng, các kênh DEF/MDEF/kháng hệ/sát thương chuẩn, projectile có thời gian bay, các vai trò hỗ trợ và thực thể phụ hữu hạn. Bốn vũ khí vốn có trong catalog được mở vì phụ thuộc trực tiếp của thẻ. Không thay đội PvE đã seed.
+- Trần Vàng mỗi trận đủ mua build đắt nhất áp dụng cho cả hai phe. Giới hạn hồi sinh, pet, aura và stack thử nghiệm áp dụng như nhau. Cân bằng và phát hành vẫn là quyết định riêng sau đối chứng.
+
 ## OPEN / PROPOSED
 
 | ID | Cần chốt | Hiện trạng |
