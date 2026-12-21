@@ -3,6 +3,7 @@ import { CHARACTER_VISUALS } from './CharacterVisual';
 import { DEFAULT_APPEARANCE } from './Appearance';
 import type { AppearanceId } from './Appearance';
 import type { EquipmentLoadout } from './UnitBuild';
+import type { GhostPose } from './CombatVFX';
 import swordSource from '../assets/visuals/ShortSword1.png?url';
 import axeSource from '../assets/visuals/Axe1.png?url';
 import spearSource from '../assets/visuals/Spear1.png?url';
@@ -31,12 +32,13 @@ import nodachiSource from '../assets/visuals/Katana6.png?url';
 type Point = readonly [number, number];
 export type VisualGrip = 'one_hand' | 'two_hand_grip' | 'fixed_two_hand';
 const ELEMENTAL_TINTS = {
-  burn: { color: '#ff8036', alpha: .44 },
-  freeze: { color: '#62deff', alpha: .50 },
+  burn: { color: '#ff9b4d', alpha: .12 },
+  freeze: { color: '#89dbf1', alpha: .14 },
   paralysis: { color: '#ffd278', alpha: .47 },
   curse: { color: '#be91f5', alpha: .46 },
+  shadow: { color: '#8d78b7', alpha: .78 },
 } as const;
-export type ElementalTint = keyof typeof ELEMENTAL_TINTS;
+export type ElementalTint = Exclude<keyof typeof ELEMENTAL_TINTS, 'shadow'>;
 export interface VisualPose {
   actor: number; weapon: number; hand: Point; pivot: Point; angle: number;
   support?: Point; // Second grip point, in WEAPON frame coordinates, not actor coordinates.
@@ -261,15 +263,25 @@ function drawAccessory(front: Phaser.GameObjects.Graphics, accessory: string | n
   }
 }
 
-function tintedActorFrame(textures: Phaser.Textures.TextureManager, actor: string, name: string, status: ElementalTint): string {
+function tintedActorFrame(textures: Phaser.Textures.TextureManager, actor: string, name: string, status: keyof typeof ELEMENTAL_TINTS): string {
   const key = `${actor}-${name}-${status}`;
   if (textures.exists(key)) return key;
   // Phaser's Canvas renderer does not apply sprite tint. Cache one composite per pose and tint.
   const frame = textures.getFrame(actor, name);
   const texture = textures.createCanvas(key, frame.cutWidth, frame.cutHeight)!;
   const context = texture.getContext();
-  context.drawImage(frame.source.image as HTMLImageElement, frame.cutX, frame.cutY, frame.cutWidth, frame.cutHeight,
-    0, 0, frame.cutWidth, frame.cutHeight);
+  const draw = (x: number, y: number) => context.drawImage(frame.source.image as HTMLImageElement,
+    frame.cutX, frame.cutY, frame.cutWidth, frame.cutHeight, x, y, frame.cutWidth, frame.cutHeight);
+  if (status === 'freeze') {
+    // Dilate the current actor alpha mask in native frame pixels. Keep the weapon and hands out of the outline.
+    for (const [x, y] of [[-2, 0], [2, 0], [0, -2], [0, 2], [-1, -1], [-1, 1], [1, -1], [1, 1]]) draw(x, y);
+    context.save();
+    context.globalCompositeOperation = 'source-in';
+    context.fillStyle = 'rgba(151, 244, 247, .78)';
+    context.fillRect(0, 0, frame.cutWidth, frame.cutHeight);
+    context.restore();
+  }
+  draw(0, 0);
   context.save();
   context.globalCompositeOperation = 'source-atop';
   context.globalAlpha = ELEMENTAL_TINTS[status].alpha;
@@ -314,6 +326,20 @@ export class WeaponRig {
     this.root.add([this.team, this.rearArmor, this.weapon, this.actor, this.equipmentFront, this.mainHand, this.supportHand, this.shield]);
   }
   setWeaponHeld(held: boolean): void { this.weapon.setVisible(held); }
+  setActorOpacity(alpha: number): void { this.actor.setAlpha(alpha); }
+
+  effectAnchor() {
+    const frame = CHARACTER_VISUALS[this.appearanceId].equipmentAnchors[this.pose!.actor];
+    return { x: this.root.x + (this.actor.x + frame.chest[0] * this.actor.scaleX) * this.root.scaleX,
+      y: this.root.y + (this.actor.y + frame.shoulder[1] * this.actor.scaleY) * this.root.scaleY };
+  }
+
+  ghostPose(): GhostPose {
+    const character = CHARACTER_VISUALS[this.appearanceId];
+    const texture = tintedActorFrame(this.root.scene.textures, character.texture, `a${this.pose!.actor}`, 'shadow');
+    return { texture, x: this.actor.x * this.root.scaleX, y: this.actor.y * this.root.scaleY,
+      scaleX: this.root.scaleX * this.actor.scaleX, scaleY: this.root.scaleY * this.actor.scaleY };
+  }
 
   setPose(id: string, grip: VisualGrip, pose: VisualPose, facing: 'left' | 'right', showShield = false, side?: 'friendly' | 'enemy',
     appearanceId: AppearanceId = DEFAULT_APPEARANCE, equipment?: VisualEquipment, status?: ElementalTint): void {

@@ -7,7 +7,7 @@ import { WEAPON_VISUALS, hasWeaponVisual } from './game/WeaponVisual';
 import { APPEARANCES, DEFAULT_APPEARANCE, appearanceName } from './game/Appearance';
 import type { AppearanceId } from './game/Appearance';
 import { CHARACTER_VISUALS } from './game/CharacterVisual';
-import { BUILD_WEAPONS as ACTIVE_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, describeCombatBehavior } from './game/WeaponCatalog';
+import { BUILD_WEAPONS, WEAPON_CATALOG, FAMILY_LABELS, describeCombatBehavior, describeSpell } from './game/WeaponCatalog';
 import { BUILD_ACCESSORIES as TEMP_R2D_ACCESSORIES, CARD_POSITIONS, compileBuild, findSupportCard, HP_REGEN_INTERVAL, profileCards, SOCKET_CAPACITY, socketLimit, socketsOf, supportsCard, SUPPORT_CARDS, TEMP_R2D_ARMORS } from './game/UnitBuild';
 import type { CardPosition, EquipmentRarities, SupportCardId } from './game/UnitBuild';
 import type { CompiledUnitProfile, UnitBuild } from './game/UnitBuild';
@@ -316,7 +316,7 @@ function renderEquipmentChoices(): void {
   const focusedChoice = choices.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.choice : undefined;
   const control = equipmentControls[selectedEquipment];
   const weapons = selectedEquipment === 'weapon';
-  element('equipment-title').textContent = equipmentTitles[selectedEquipment] + (weapons ? ` · ${ACTIVE_WEAPONS.length} mẫu` : '');
+  element('equipment-title').textContent = equipmentTitles[selectedEquipment] + (weapons ? ` · ${BUILD_WEAPONS.length} mẫu` : '');
   element('weapon-search-label').hidden = !weapons;
   const query = fold(equipmentSearch.value);
   const options = [...control.options].filter(option => !weapons || [
@@ -332,7 +332,7 @@ function renderEquipmentChoices(): void {
     const text = document.createElement('span'), name = document.createElement('strong'), note = document.createElement('small');
     const [label, ...stats] = (option.textContent ?? '').split(' · ');
     name.textContent = label;
-    const weapon = weapons ? ACTIVE_WEAPONS.find(item => item.id === option.value) : undefined;
+    const weapon = weapons ? BUILD_WEAPONS.find(item => item.id === option.value) : undefined;
     note.textContent = weapon
       ? `${FAMILY_LABELS[weapon.animationFamily]} · ${weapon.damagePhysicalWeapon} sát thương gốc · ${weapon.attackInterval}s/đòn${hasWeaponVisual(weapon.id) ? '' : ' · Chưa có sprite'}`
       : option.disabled ? 'Vũ khí hiện tại chiếm cả hai tay' : stats.join(' · ');
@@ -491,7 +491,7 @@ const summaries = Array.from({ length: 5 }, (_, slot) => {
 for (const family of ['one_hand_slash', 'one_hand_pierce', 'one_hand_blunt', 'polearm', 'two_hand_heavy', 'magic'] as const) {
   const group = document.createElement('optgroup');
   group.label = FAMILY_LABELS[family];
-  for (const weapon of ACTIVE_WEAPONS.filter(item => item.animationFamily === family)) {
+  for (const weapon of BUILD_WEAPONS.filter(item => item.animationFamily === family)) {
     const option = document.createElement('option');
     option.value = weapon.id;
     option.textContent = WEAPON_CATALOG.find(item => item.id === weapon.id)!.sourceName;
@@ -610,7 +610,7 @@ function initCardLibrary(): () => void {
     const title = element('card-detail-title');
     const draft = draftBuild();
     const profile = compileBuild(draft);
-    const weapon = ACTIVE_WEAPONS.find(item => item.id === draft.equipment.mainHand);
+    const weapon = BUILD_WEAPONS.find(item => item.id === draft.equipment.mainHand);
     const figure = element('card-detail-art');
     const art = document.createElement('div');
     art.className = 'card-art';
@@ -632,7 +632,7 @@ function initCardLibrary(): () => void {
       supportsCard(card, weapon, draft.equipment.armor, item.id)).map(item => item.name).join(', ')
       : card.kind === 'enchant' ? `Vũ khí chính · ${card.equipment.ids.length} mẫu đã hỗ trợ`
       : equipment.kind === 'weapon'
-      ? ACTIVE_WEAPONS.filter(item => supportsCard(card, item, undefined)).map(item =>
+      ? BUILD_WEAPONS.filter(item => supportsCard(card, item, undefined)).map(item =>
         WEAPON_CATALOG.find(source => source.id === item.id)!.sourceName).join(', ')
       : `Có ${definition.sourceType.toLocaleLowerCase('vi')} hợp lệ`;
     element('card-detail-eligibility').textContent = `Điều kiện gắn · ${requirement}`;
@@ -663,7 +663,7 @@ function initCardLibrary(): () => void {
   function renderList(): void {
     const query = fold(search.value).replace(/^#\s*/, '');
     const draft = draftBuild();
-    const weapon = ACTIVE_WEAPONS.find(item => item.id === draft.equipment.mainHand);
+    const weapon = BUILD_WEAPONS.find(item => item.id === draft.equipment.mainHand);
     const fits = (card: Entry) => supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory, draft.equipment.offHand.kind === 'shield');
     const visible = cards.filter(card => (!category.value || card.equipment.kind === category.value)
       && (!compatible.checked || fits(card)) && fold(cardName(card.definition)).includes(query));
@@ -797,7 +797,7 @@ function renderSockets(): void {
   }));
 }
 function previewBuild(): string {
-  const weapon = ACTIVE_WEAPONS.find(item => item.id === customWeapon.value)!;
+  const weapon = BUILD_WEAPONS.find(item => item.id === customWeapon.value)!;
   const fixed = weapon.gripClass !== 'one_hand';
   customOffhand.querySelector<HTMLOptionElement>('option[value="shield"]')!.disabled = fixed;
   if (fixed) customOffhand.value = 'empty';
@@ -848,7 +848,7 @@ function previewBuild(): string {
       : p.shieldHp ? `Một tay + Khiên · ${p.shieldHp} HP Khiên. Giảm ${TEMP_R2BAL1.shieldReductionPercent}% phần đòn Khiên đỡ. Tốc khi còn Khiên ${p.speed} · khi vỡ ${p.speed + TEMP_R2BAL1.brokenShieldSpeedBonus}.`
         : 'Một tay · không có bonus 30%.';
   element('custom-stats').textContent = `Bộ Binh demo · ${equipmentLabel(p)} · ${p.role} · HP thân ${p.hp} / HP Khiên ${p.shieldHp} · Damage mỗi hit ${p.damage} = lõi ${p.damagePhysicalCore} + vũ khí ${p.damagePhysicalWeaponBase} + bonus ${p.weaponBonus} (làm tròn) · Interval ${p.attackInterval}s · Windup ${p.windup}s · Tầm ${p.attackRange} · Tốc ${p.speed} · Giá ${p.cost} Vàng · CD ${p.cooldown}s`;
-  const details = `Đòn cơ bản · ${p.behavior.kind === 'single_target' ? 'Đơn mục tiêu' : describeCombatBehavior(p.behavior)}`;
+  const details = `Đòn cơ bản · ${describeSpell(weapon) ?? (p.behavior.kind === 'single_target' ? 'Đơn mục tiêu' : describeCombatBehavior(p.behavior))}`;
   element('custom-behavior').textContent = details;
   element('visual-behavior').textContent = details;
   element('equipment-summary').textContent = `${equipmentLabel(p)} · HP Khiên ${p.shieldHp}`;

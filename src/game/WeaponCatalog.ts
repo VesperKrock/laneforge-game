@@ -64,7 +64,9 @@ export interface WeaponDefinition {
   readonly assetPlaceholder: string;
   readonly behavior: CombatBehavior;
   readonly roleNote?: string;
+  readonly spell?: Readonly<{ splash?: Readonly<{ damage: number; radius: number }> }>;
 }
+export const SPELL_SECONDARY_LIMIT = 3;
 
 export const WEAPON_CATALOG: readonly WeaponCatalogRecord[] = Object.freeze([
   Object.freeze({"id":"spear","sourceIndex":1,"sourceName":"Spear – Thương","sourceDamageCategory":"Đâm/Chém","sourceAnimationGroup":"Vũ khí cán dài (hai tay)","sourceNote":"Cán dài, có thể đâm và chém","proposedFamily":"polearm","damageStyle":"mixed","gripClass":"polearm_two_hand","animationFamily":"polearm","implementationStatus":"active_r2a","reviewStatus":"PROPOSED"}),
@@ -104,7 +106,7 @@ export const WEAPON_CATALOG: readonly WeaponCatalogRecord[] = Object.freeze([
   Object.freeze({"id":"nodachi","sourceIndex":35,"sourceName":"Nodachi / Ōdachi","sourceDamageCategory":"Chém","sourceAnimationGroup":"Vũ khí 2 tay","sourceNote":"Kiếm dài 1 lưỡi nhật bản","proposedFamily":"two_hand_heavy","damageStyle":"slash","gripClass":"two_hand","animationFamily":"two_hand_heavy","implementationStatus":"active_r2b","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"bow","sourceIndex":36,"sourceName":"Cung","sourceDamageCategory":"Cung","sourceAnimationGroup":"Cung 2 tay","sourceNote":"Tầm tấn công xa nhất, dame cung thiên về tỉ lệ tri mạng và sát thương tri mạng thay vì sát thương gốc to","proposedFamily":"ranged","damageStyle":"ranged","gripClass":"ranged_two_hand","animationFamily":"ranged","implementationStatus":"catalog_only","reviewStatus":"PROPOSED"}),
   Object.freeze({"id":"crossbow","sourceIndex":37,"sourceName":"Nỏ","sourceDamageCategory":"Cung","sourceAnimationGroup":"Cung 2 tay","sourceNote":"Tương tự như cung nhưng  đánh đổi tầm tấn công và sát thương cơ bản lấy tốc độ tấn công và sát thương chí mạng. Tỉ lệ chí mạng cao như nhau","proposedFamily":"ranged","damageStyle":"ranged","gripClass":"ranged_two_hand","animationFamily":"ranged","implementationStatus":"catalog_only","reviewStatus":"PROPOSED"}),
-  Object.freeze({"id":"scepter","sourceIndex":38,"sourceName":"Quyền trượng","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh chậm, cast lâu nhưng dame aoe","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
+  Object.freeze({"id":"scepter","sourceIndex":38,"sourceName":"Quyền trượng","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh chậm, cast lâu nhưng dame aoe","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"active_full72","reviewStatus":"OPEN_REVIEW"}),
   Object.freeze({"id":"wand","sourceIndex":39,"sourceName":"Đũa phép","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh cao hơn trượng, dame aoe nhưng cả tầm lẫn dame đều bé hơn","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
   Object.freeze({"id":"totem","sourceIndex":40,"sourceName":"Bùa chú/ Vật tổ","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, tốc đánh cao, dame trung bình nhưng đơn mục tiêu.","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
   Object.freeze({"id":"orb","sourceIndex":41,"sourceName":"Cầu phép","sourceDamageCategory":"Phép","sourceAnimationGroup":null,"sourceNote":"Vũ khí chuyên dụng cho pháp sư, có khả năng hồi máu aoe cho đồng minh nhưng tốc độ chậm và hồi ít","proposedFamily":"magic","damageStyle":"magic","gripClass":"focus","animationFamily":"magic","implementationStatus":"catalog_only","reviewStatus":"OPEN_REVIEW"}),
@@ -152,7 +154,12 @@ export const TEMP_R3_FULL72_WEAPONS: readonly WeaponDefinition[] = Object.freeze
     mark: 'LM', assetPlaceholder: 'family:polearm', behavior: SINGLE_TARGET, roleNote: 'Đâm móc, có thể tháo Khiên' }),
   Object.freeze({ id: 'spellbook', animationFamily: 'magic', gripClass: 'two_hand', canTwoHandGrip: false,
     damagePhysicalWeapon: 21, attackInterval: 1.7, windup: .58, attackRange: 96, cost: 32, cooldown: 3.7,
-    mark: 'SP', assetPlaceholder: 'family:magic', behavior: SINGLE_TARGET, roleNote: 'Phép đơn mục tiêu có thời gian bay' }),
+    mark: 'SP', assetPlaceholder: 'family:magic', behavior: SINGLE_TARGET, spell: Object.freeze({}), roleNote: 'Phép đơn mục tiêu có thời gian bay' }),
+  // TEMP R3.1B: the two-handed area alternative to Spellbook.
+  Object.freeze({ id: 'scepter', animationFamily: 'magic', gripClass: 'two_hand', canTwoHandGrip: false,
+    damagePhysicalWeapon: 16, attackInterval: 2.05, windup: .78, attackRange: 84, cost: 34, cooldown: 4.1,
+    mark: 'QT', assetPlaceholder: 'family:magic', behavior: SINGLE_TARGET,
+    spell: Object.freeze({ splash: Object.freeze({ damage: 9, radius: 32 }) }), roleNote: 'Phép lan có thời gian bay' }),
   Object.freeze({ id: 'spirit', animationFamily: 'magic', gripClass: 'two_hand', canTwoHandGrip: false,
     damagePhysicalWeapon: 0, attackInterval: 1.55, windup: .25, attackRange: 88, cost: 24, cooldown: 3,
     mark: 'TL', assetPlaceholder: 'family:magic', behavior: SUPPORT_RETREAT, roleNote: 'Hồi HP đồng minh, tự giữ sau tuyến' }),
@@ -163,3 +170,15 @@ export const ACTIVE_WEAPONS: readonly WeaponDefinition[] = Object.freeze(WEAPON_
   return weapon ? [weapon] : [];
 }));
 export const BUILD_WEAPONS = Object.freeze([...ACTIVE_WEAPONS, ...TEMP_R3_FULL72_WEAPONS]);
+const spellAttacks = new Map(BUILD_WEAPONS.flatMap(weapon => weapon.spell ? [[weapon.id, weapon.spell] as const] : []));
+export const spellAttackOf = (weaponId: string | undefined) => weaponId === undefined ? undefined : spellAttacks.get(weaponId);
+export const ENCHANTABLE_WEAPON_IDS = Object.freeze([...ACTIVE_WEAPONS.map(weapon => weapon.id), ...spellAttacks.keys()]);
+export const canEnchantWeapon = (weapon: WeaponDefinition) => ENCHANTABLE_WEAPON_IDS.includes(weapon.id);
+
+export function describeSpell(weapon: WeaponDefinition): string | undefined {
+  if (!weapon.spell) return;
+  const splash = weapon.spell.splash;
+  const attack = splash ? `Lan ${splash.damage} sát thương phép trong ${splash.radius} đơn vị, tối đa ${SPELL_SECONDARY_LIMIT} địch phụ.`
+    : 'Phép đơn mục tiêu có thời gian bay.';
+  return `${attack} Phép vô hệ nếu không gắn Yểm phép.`;
+}

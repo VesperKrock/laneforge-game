@@ -6,6 +6,7 @@ import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig,
 import type { ElementalTint, VisualGrip } from './WeaponVisual';
 import { ELEMENT_LABEL, TEMP_R3A } from './UnitBuild';
 import { droppedWeapon } from './Full72Combat';
+import { CombatVFX } from './CombatVFX';
 
 const DRAW_Y = { sword: 0, axe: -6, shield: 6, gladiator: -12, spear: -18, hammer: 12 } as const;
 const PRESET_VISUALS = {
@@ -27,8 +28,6 @@ const ELEMENT_CUE = {
   dark: { text: '#ddc4ff', line: 0xbe91f5 },
 } as const;
 const FALLBACK_TINT = {
-  burn: { body: 0xe99465, head: 0xf3be93 },
-  freeze: { body: 0x8ad8ed, head: 0xbcecf4 },
   paralysis: { body: 0xd9b56b, head: 0xffe1a2 },
   curse: { body: 0xa68bc8, head: 0xe2caef },
 } as const;
@@ -71,6 +70,8 @@ export class BattleScene extends Phaser.Scene {
   private readonly battle: Battle;
   private readonly onUpdate: () => void;
   private drawing!: Phaser.GameObjects.Graphics;
+  private hudDrawing!: Phaser.GameObjects.Graphics;
+  private vfx!: CombatVFX;
   private cardDrawing?: Phaser.GameObjects.Graphics;
   private message!: Phaser.GameObjects.Text;
   private readonly unitLabels = new Map<number, Phaser.GameObjects.Text>();
@@ -96,14 +97,18 @@ export class BattleScene extends Phaser.Scene {
 
   create(): void {
     registerVisualFrames(this);
-    this.drawing = this.add.graphics();
+    this.drawing = this.add.graphics().setDepth(-1);
+    this.hudDrawing = this.add.graphics().setDepth(1.5);
+    this.vfx = new CombatVFX(this);
     this.message = this.add.text(DEMO.width / 2, 90, '', {
       fontFamily: 'system-ui, sans-serif', fontSize: '22px', color: '#d9e5de', align: 'center',
     }).setOrigin(0.5);
+    this.positionCamera();
     this.paint();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       for (const rig of this.visualRigs.values()) rig.destroy();
       for (const effect of this.cardCues.keys()) this.removeCardCue(effect);
+      this.vfx.destroy();
       this.cardDrawing = undefined;
       this.visualRigs.clear(); this.unitLabels.clear(); this.labelRows.clear(); this.poseClocks.clear();
     });
@@ -135,7 +140,12 @@ export class BattleScene extends Phaser.Scene {
 
   private paint(): void {
     const g = this.drawing;
+    const hud = this.hudDrawing;
     g.clear();
+    hud.clear();
+    const { left, zoom } = this.viewport;
+    this.vfx.begin(this.battle.units, this.battle.cardEffects, this.battle.elapsed,
+      left, left + this.scale.width / zoom, this.reducedMotion.matches, this.scale.width < 700);
     g.fillStyle(0x0c191e).fillRect(0, 0, DEMO.width, DEMO.height);
     g.fillStyle(0x13262a).fillTriangle(120, 245, 370, 75, 620, 245);
     g.fillStyle(0x102126).fillTriangle(420, 245, 685, 110, 950, 245);
@@ -148,9 +158,13 @@ export class BattleScene extends Phaser.Scene {
     this.base(DEMO.playerBaseX, 0x69ceb5, this.battle.playerHp / DEMO.baseHp);
     this.base(DEMO.enemyBaseX, 0xe88a72, this.battle.enemyHp / DEMO.baseHp);
     for (const shot of this.battle.projectiles) {
-      g.fillStyle(shot.mode === 'heal' ? 0xa2f8c5 : shot.mode === 'magic' ? 0xcb9cff : 0xf1d196);
-      if (shot.mode === 'magic' || shot.mode === 'heal') g.fillCircle(shot.x, 240, 5);
-      else g.fillEllipse(shot.x, 240, 18, 4);
+      hud.fillStyle(shot.mode === 'heal' ? 0xa2f8c5 : shot.mode === 'magic' ? 0xcb9cff : 0xf1d196);
+      if (shot.mode === 'magic' || shot.mode === 'heal') hud.fillCircle(shot.x, 240, 5);
+      else hud.fillEllipse(shot.x, 240, 18, 4);
+    }
+    for (const unit of this.battle.units) {
+      g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
+      this.vfx.feet(g, unit, 280 + DRAW_Y[unit.kind]);
     }
 
     const livingIds = new Set(this.battle.units.map(unit => unit.id));
@@ -173,7 +187,6 @@ export class BattleScene extends Phaser.Scene {
       const bob = Math.sin(poseTime * 10 + unit.id) * 1.5 + offset;
       const status = elementalTint(unit, this.battle.elapsed);
       const holding = !droppedWeapon(unit, this.battle.elapsed);
-      g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
       if (unit.r3?.mounted) g.lineStyle(2, 0xd6bf80, .8).strokeEllipse(unit.x, 277, 36, 11);
       if (unit.r3?.summonKind) g.fillStyle(0xe1ca80).fillTriangle(unit.x - 4, 253, unit.x + 4, 253, unit.x, 247);
       if ((unit.r3?.temporaryHp ?? 0) > 0) g.lineStyle(1, 0xeed78e, .7).strokeCircle(unit.x, 261 + bob, 20);
@@ -198,12 +211,23 @@ export class BattleScene extends Phaser.Scene {
         rig.root.setPosition(unit.x, 280 + offset);
         rig.setPose(weaponId, gripMode, pose, friendly ? 'right' : 'left', showShield, unit.side, appearanceId, unit.profile?.build.equipment, status);
         rig.setWeaponHeld(holding);
+        rig.setActorOpacity(this.vfx.actorAlpha(unit.id));
+        if (this.vfx.needsPose(unit.id)) this.vfx.rememberPose(unit.id, rig.ghostPose());
+        if (this.vfx.has(unit.id)) {
+          const anchor = rig.effectAnchor();
+          this.vfx.body(unit, anchor.x, anchor.y, 280 + offset);
+        }
       } else if (unit.profile) {
-        const tint = status ? FALLBACK_TINT[status] : undefined;
+        const tint = status === 'paralysis' || status === 'curse' ? FALLBACK_TINT[status] : undefined;
         const bodyColor = unit.flash > 0 ? 0xffefc6 : color;
+        const opacity = this.vfx.actorAlpha(unit.id);
         g.lineStyle(2, color).strokeEllipse(unit.x, 282 + offset, 30, 8);
-        g.fillStyle(tint?.body ?? bodyColor).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
-        g.fillStyle(tint?.head ?? 0xe9f3dd).fillCircle(unit.x, 239 + bob, 7);
+        if (status === 'freeze') {
+          g.fillStyle(0x94eaf3, .72).fillRoundedRect(unit.x - 11, 245 + bob, 22, 32, 4)
+            .fillCircle(unit.x, 239 + bob, 8.2);
+        }
+        g.fillStyle(tint?.body ?? bodyColor, opacity).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
+        g.fillStyle(tint?.head ?? 0xe9f3dd, opacity).fillCircle(unit.x, 239 + bob, 7);
         const family = unit.profile.family;
         const reach = unit.flash > 0 ? unit.attackRange : Math.min(unit.attackRange, 24);
         const tipX = unit.x + direction * reach;
@@ -215,6 +239,7 @@ export class BattleScene extends Phaser.Scene {
           if (family === 'polearm') g.fillStyle(0xf8dfaa).fillTriangle(tipX, 253 + bob, tipX - direction * 8, 249 + bob, tipX - direction * 8, 257 + bob);
         }
         if ((unit.shieldHp ?? 0) > 0) g.fillStyle(0x94cbee).fillRoundedRect(unit.x - direction * 13 - 5, 248 + bob, 10, 23, 3);
+        this.vfx.body(unit, unit.x, 249 + bob, 280 + offset);
       }
       if (!unit.profile && unit.kind === 'hammer' && unit.flash > 0) {
         g.lineStyle(2, color, 0.6).strokeCircle(unit.x + direction * unit.attackRange, 261 + offset, 14);
@@ -226,6 +251,7 @@ export class BattleScene extends Phaser.Scene {
       }
       label.setVisible(false);
     }
+    this.vfx.end();
     this.paintCardCues(this.paintLabels());
     const labels = { ready: 'CHỜ LỆNH TRIỆU HỒI', running: '', won: 'THẮNG — GIỮ VỮNG CHIẾN TUYẾN', lost: 'THUA — THỬ MỘT NHỊP TRIỆU HỒI KHÁC' };
     this.message.setText(labels[this.battle.phase]);
@@ -270,7 +296,7 @@ export class BattleScene extends Phaser.Scene {
       label.setPosition(lx, ly).setVisible(true);
       const hp = group.reduce((sum, u) => sum + u.hp, 0), maxHp = group.reduce((sum, u) => sum + u.maxHp, 0);
       const shieldHp = group.reduce((sum, u) => sum + (u.shieldHp ?? 0), 0), maxShield = group.reduce((sum, u) => sum + (u.profile?.shieldHp ?? 0), 0);
-      const barWidth = label.width, barY = ly + (label.height + 2) / zoom, g = this.drawing;
+      const barWidth = label.width, barY = ly + (label.height + 2) / zoom, g = this.hudDrawing;
       g.lineStyle(1 / zoom, color, .25).lineBetween(lx, barY + 7 / zoom, worldX, 222 + DRAW_Y[leader.kind]);
       g.fillStyle(0x071115).fillRect(lx - half / zoom, barY, barWidth / zoom, 4 / zoom);
       g.fillStyle(color).fillRect(lx - half / zoom, barY, barWidth / zoom * hp / maxHp, 4 / zoom);
@@ -397,7 +423,7 @@ export class BattleScene extends Phaser.Scene {
     g.fillStyle(0x0b171b).fillRoundedRect(x - 12, 242, 24, 36, 10);
     g.lineStyle(2, color).lineBetween(x, 145, x, 190);
     g.fillStyle(color).fillTriangle(x, 145, x + 32, 153, x, 164);
-    g.fillStyle(0x071115).fillRect(x - 44, 297, 88, 6);
-    g.fillStyle(color).fillRect(x - 44, 297, 88 * health, 6);
+    this.hudDrawing.fillStyle(0x071115).fillRect(x - 44, 297, 88, 6);
+    this.hudDrawing.fillStyle(color).fillRect(x - 44, 297, 88 * health, 6);
   }
 }

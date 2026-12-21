@@ -7,7 +7,8 @@ import { applyControl, Battle, BATTLE_MODES, cappedResistance, DEFAULT_LOADOUT, 
 import type { BattleMode, CardEffect, Side, Unit, UnitKind } from '../src/game/Battle';
 import { absoluteWard, applyTechniqueStatus, buildMainStrike, droppedWeapon, factions, full72Stats } from '../src/game/Full72Combat';
 import { updateArmyAuras } from '../src/game/Full72Army';
-import { ACTIVE_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
+import { CombatVFX, combatVfxStatus } from '../src/game/CombatVFX';
+import { ACTIVE_WEAPONS, BUILD_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
 import { BUILD_ACCESSORIES, CARD_POSITIONS, compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, ELEMENT_RULES, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
 import type { UnitBuild } from '../src/game/UnitBuild';
 import { APPEARANCES, DEFAULT_APPEARANCE } from '../src/game/Appearance';
@@ -1580,14 +1581,371 @@ test('Full72 C live physical channels, crit-chain, gear and ward', () => {
   expect([ward.hp, ward.shieldHp]).toEqual([ward.maxHp, 30]);
 });
 
-test('Full72 C #1 prioritizes a weak reachable foe behind the front', () => {
-  const hunter = techniqueDuelist('friendly', 0, [1], 'estoc');
-  const front = { ...legacy('shield', 'enemy', 1, 476), attackIn: 99, speed: 0 };
-  const hunterTarget = { ...legacy('gladiator', 'enemy', 2, 482), attackIn: 99, speed: 0 };
-  const fight = arena(hunter, front, hunterTarget);
+const holdLine = (kind: UnitKind, side: Side, id: number, x: number) =>
+  Object.assign(legacy(kind, side, id, x), { speed: 0, attackIn: 99 });
+const assassin = (cards = [1], weapon = 'estoc', accessory = 'vital_charm') =>
+  techniqueDuelist('friendly', 0, cards, weapon, false, accessory);
+const lastTechnique = (fight: Battle, label: string) => fight.cardEffects.events
+  .filter(event => event.kind === 'technique' && event.label === label).map(event => event.unitId);
+
+test('R3.2A VFX consumes live statuses and one-shot batches without writing to battle state', () => {
+  const graphics = { setDepth() { return this; }, clear() {}, destroy() {} };
+  const fixture = { add: { graphics: () => graphics } } as unknown as ConstructorParameters<typeof CombatVFX>[0];
+  const vfx = new CombatVFX(fixture);
+  const first = assassin();
+  const second = { ...assassin(), id: 1, sourceSlot: first.sourceSlot };
+  const rear = holdLine('shield', 'enemy', 3, 500);
+  const front = holdLine('shield', 'enemy', 2, 476);
+  const fight = arena(first, second, front, rear);
+  Object.assign(first, { hp: 20, attackIn: 99 });
+  second.burn = [{ next: .4, until: .5, interval: 1, damage: 1 }];
+  second.r3!.poison = [{ next: .4, ticks: 1, sourceId: rear.id }];
+  second.frozenUntil = .5;
+  second.attackIn = 99;
+  const sync = () => {
+    const snapshot = JSON.stringify(fight.units);
+    vfx.begin(fight.units, fight.cardEffects, fight.elapsed, 0, DEMO.width, false, false);
+    expect(JSON.stringify(fight.units)).toBe(snapshot);
+    return vfx.inspect().tracks;
+  };
+  expect(combatVfxStatus(second, 0)).toMatchObject({ burn: 1, poison: 1, freeze: true });
+  expect(combatVfxStatus(second, .5)).toMatchObject({ burn: 0, freeze: false });
   fight.step(.02);
-  expect(front.hp).toBe(150);
-  expect(hunterTarget.hp).toBe(27);
+  expect(sync().find(track => track.id === first.id)).toMatchObject({ dashing: true, hidden: true });
+  for (let i = 0; i < 10; i++) { fight.step(.02); sync(); }
+  expect(sync().find(track => track.id === first.id)?.trail).toMatchObject({ from: 452, to: 494 });
+  expect(sync().find(track => track.id === second.id)?.trail).toBeUndefined();
+  while (fight.elapsed < .399) { fight.step(.02); sync(); }
+  const secondTick = sync().find(track => track.id === second.id)!;
+  expect(secondTick.pulse.poisonTick).toBeCloseTo(.4);
+  expect(secondTick.pulse.burnTick).toBeCloseTo(.4);
+  second.hp = 0;
+  expect(sync().find(track => track.id === second.id)).toBeUndefined();
+  fight.start();
+  expect(sync()).toEqual([]);
+  vfx.destroy();
+});
+
+test('R3.1 #1 melee acts normally until the inclusive threshold and uses Ám Bộ once through health changes', () => {
+  const hunter = assassin();
+  const front = holdLine('shield', 'enemy', 1, 476);
+  const rear = holdLine('gladiator', 'enemy', 2, 500);
+  const fight = arena(hunter, front, rear);
+  fight.step(.02);
+  expect([front.hp, rear.hp]).toEqual([139, 38]);
+  hunter.attackIn = 99;
+  hunter.hp = hunter.maxHp * .41;
+  fight.step(.02);
+  expect(hunter.r3!.shadowStep).toBeUndefined();
+  hunter.hp = hunter.maxHp * .4;
+  fight.step(.02);
+  expect(lastTechnique(fight, 'Ám Bộ')).toEqual([hunter.id]);
+  const used = hunter.r3!.shadowStep;
+  expect(used?.dash?.targetId).toBe(rear.id);
+  expect(used?.hiddenUntil).toBeCloseTo(1.06);
+  restoreBodyHp(hunter, hunter.maxHp, 'regeneration', fight.elapsed, []);
+  advanceR3F(fight, r3Schedules[1], .24);
+  expect(hunter.x).toBe(494);
+  expect(used?.flanked).toBe(true);
+  for (const hp of [.39, .6, .4, .65, .32]) {
+    hunter.hp = hunter.maxHp * hp;
+    advanceR3F(fight, r3Schedules[0], .24);
+    expect(hunter.r3!.shadowStep).toBe(used);
+    expect(used?.dash).toBeUndefined();
+    expect(hunter.x).toBe(494);
+  }
+});
+
+test('R3.1 #1 two paid summons from one slot get independent activations and their pet stays in front', () => {
+  const fight = new Battle();
+  const plain = build('estoc');
+  expect(fight.setCustomBuild(0, { ...plain,
+    equipment: { ...plain.equipment, socketRarity: { core: 'Siêu hiếm' } },
+    cardSockets: { core: ['r3_1', 'r3_6'] },
+  })).toBe(true);
+  fight.start();
+  fight.cooldowns.enemy.fill(99);
+  expect(fight.summon('friendly', 0)).toBe(true);
+  const first = fight.units[0];
+  Object.assign(first, { x: 452, speed: 0, attackIn: 99 });
+  advanceR3F(fight, r3Schedules[0], fight.getSlotProfile(0).cooldown + .05);
+  expect(fight.summon('friendly', 0)).toBe(true);
+  const second = fight.units[1];
+  Object.assign(second, { x: 452, speed: 0, attackIn: 99 });
+  const front = holdLine('shield', 'enemy', 100, 476);
+  fight.units.push(front, holdLine('shield', 'enemy', 101, 500));
+  first.hp = 20;
+  fight.step(.02);
+  expect(lastTechnique(fight, 'Ám Bộ')).toEqual([first.id]);
+  expect(second.r3!.shadowStep).toBeUndefined();
+  second.hp = 20;
+  fight.step(.02);
+  expect(lastTechnique(fight, 'Ám Bộ')).toEqual([second.id]);
+  expect(first.r3!.shadowStep).not.toBe(second.r3!.shadowStep);
+  expect(fight.getSummonSlot(first)).toBe(fight.getSummonSlot(second));
+  advanceR3F(fight, r3Schedules[0], 7.2);
+  expect([first.x, second.x]).toEqual([494, 494]);
+  const pets = fight.units.filter(unit => unit.r3?.summonKind === 'wolf');
+  expect(pets).toHaveLength(2);
+  expect(pets.every(pet => pet.x < front.x && !pet.r3?.shadowStep)).toBe(true);
+});
+
+test('R3.1 #1 respects root, stun and freeze and never triggers on a lethal hit', () => {
+  for (const status of ['root', 'stun', 'freeze', 'technique stun'] as const) {
+    const hunter = assassin();
+    const fight = arena(hunter, holdLine('shield', 'enemy', 1, 476), holdLine('shield', 'enemy', 2, 500));
+    hunter.hp = 20;
+    if (status === 'technique stun') hunter.r3!.stunnedUntil = .5;
+    else expect(applyControl(hunter, status, fight.elapsed, .5)).toBe(true);
+    advanceR3F(fight, r3Schedules[1], .49);
+    expect(hunter.r3!.shadowStep).toBeUndefined();
+    fight.step(.02);
+    expect(lastTechnique(fight, 'Ám Bộ')).toEqual([hunter.id]);
+    expect(applyControl(hunter, 'freeze', fight.elapsed, .5)).toBe(true);
+    advanceR3F(fight, r3Schedules[0], .25);
+    expect(hunter.x).toBe(452);
+    expect(hunter.r3!.shadowStep).not.toHaveProperty('strikeUntil');
+  }
+  const hunter = assassin();
+  const killer = Object.assign(holdLine('axe', 'enemy', 1, 476), { attackIn: 0, engaged: true, damage: 200 });
+  const lethal = arena(hunter, killer, holdLine('shield', 'enemy', 2, 500));
+  lethal.step(.02);
+  expect(hunter.hp).toBe(0);
+  expect(lethal.units).not.toContain(hunter);
+  expect(hunter.r3!.shadowStep).toBeUndefined();
+  expect(lastTechnique(lethal, 'Ám Bộ')).toEqual([]);
+});
+
+test('R3.1 #1 resurrection keeps the spent right and clears concealment and strike credit', () => {
+  for (const afterLanding of [false, true]) {
+    const hunter = assassin([1, 72]);
+    const fight = arena(hunter, holdLine('shield', 'enemy', 1, 476), holdLine('shield', 'enemy', 2, 500));
+    Object.assign(hunter, { hp: 20, attackIn: 99 });
+    fight.step(.02);
+    if (afterLanding) advanceR3F(fight, r3Schedules[0], .25);
+    const used = hunter.r3!.shadowStep;
+    expect(Boolean(used?.strikeUntil)).toBe(afterLanding);
+    hunter.r3!.seed = 1;
+    hunter.burn = [{ next: fight.elapsed + .01, until: fight.elapsed + .02, interval: 1, damage: 99 }];
+    fight.step(.02);
+    expect(hunter.hp).toBe(hunter.maxHp);
+    expect(lastTechnique(fight, 'Hồi sinh')).toEqual([hunter.id]);
+    expect(hunter.r3!.shadowStep).toBe(used);
+    expect(used).toEqual(afterLanding ? { flanked: true } : {});
+    hunter.hp = 20;
+    advanceR3F(fight, r3Schedules[1], 1.25);
+    expect(hunter.r3!.shadowStep).toBe(used);
+    expect(hunter.x).toBe(afterLanding ? 494 : 452);
+  }
+});
+
+test('R3.1 #1 concealment blocks new locks for one second but allows AOE, DoT and a flying spell', () => {
+  const hunter = assassin();
+  const caster = techniqueDuelist('enemy', 1, [], 'spellbook');
+  const rear = holdLine('shield', 'enemy', 2, 512);
+  const hammer = holdLine('hammer', 'enemy', 3, 480);
+  const decoy = holdLine('shield', 'friendly', 4, 453);
+  const fight = arena(hunter, caster, rear, hammer);
+  hunter.attackIn = 99;
+  fight.step(.02);
+  expect(fight.projectiles.map(shot => shot.mode)).toEqual(['magic']);
+  hunter.hp = hunter.maxHp * .4;
+  fight.step(.02);
+  const hp = hunter.hp;
+  fight.units.push(decoy);
+  Object.assign(hammer, { attackIn: 0, engaged: true });
+  hunter.burn = [{ next: .06, until: .06, interval: 1, damage: 2 }];
+  fight.step(.02);
+  expect(decoy.hp).toBe(124);
+  expect(hunter.hp).toBeCloseTo(hp - 2 - 9);
+  fight.units = fight.units.filter(unit => unit !== decoy);
+  // Even if the caster is ready, the hidden hunter does not receive a second lock.
+  caster.attackIn = 0;
+  fight.step(.02);
+  expect(fight.projectiles).toHaveLength(1);
+  advanceR3F(fight, r3Schedules[1], .15);
+  expect(fight.projectiles).toHaveLength(0);
+  expect(hunter.hp).toBeCloseTo(hp - 2 - 9 - 19.32);
+  advanceR3F(fight, r3Schedules[0], .03);
+  expect(hunter.x).toBe(506);
+  Object.assign(rear, { attackIn: 0, engaged: true });
+  const beforeReveal = hunter.hp;
+  advanceR3F(fight, r3Schedules[1], 1.039 - fight.elapsed);
+  expect(hunter.hp).toBe(beforeReveal);
+  fight.step(.011);
+  expect(hunter.hp).toBeLessThan(beforeReveal);
+});
+
+test('R3.1 #1 cancels a dash when its locked rear target dies and revives, without retargeting', () => {
+  const hunter = assassin();
+  const ally = holdLine('hammer', 'friendly', 1, 452);
+  const front = holdLine('shield', 'enemy', 2, 476);
+  const rear = techniqueDuelist('enemy', 3, [72]);
+  Object.assign(rear, { x: 500, attackIn: 99, hp: 1 });
+  rear.r3!.seed = 1;
+  const reserve = holdLine('shield', 'enemy', 4, 516);
+  const fight = arena(hunter, ally, front, rear, reserve);
+  Object.assign(hunter, { hp: 20, attackIn: 99 });
+  fight.step(.02);
+  expect(hunter.r3!.shadowStep?.dash?.targetId).toBe(rear.id);
+  Object.assign(ally, { attackIn: 0, engaged: true });
+  fight.step(.02);
+  expect(lastTechnique(fight, 'Hồi sinh')).toEqual([rear.id]);
+  expect(hunter.r3!.shadowStep?.dash).toBeUndefined();
+  advanceR3F(fight, r3Schedules[1], 1.2);
+  expect(hunter.x).toBe(452);
+  expect(hunter.r3!.shadowStep?.strikeUntil).toBeUndefined();
+  expect(hunter.r3!.shadowStep?.flanked).toBeUndefined();
+});
+
+test('R3.1 #1 bonus uses native weapon damage, caps at 6 and adds no critical, splash or poison proc', () => {
+  for (const [weapon, rawBonus, splashDamage] of [['war_hammer', 5.2, 10], ['two_hand_mace', 6, 0]] as const) {
+    const hunter = assassin([1, 25, 32], weapon, 'whetstone');
+    const front = holdLine('shield', 'enemy', 1, 478);
+    const rear = techniqueDuelist('enemy', 2, []);
+    Object.assign(rear, { x: 500, attackIn: 99 });
+    const fight = arena(hunter, front, rear);
+    Object.assign(hunter, { hp: 20, attackIn: 99 });
+    advanceR3F(fight, r3Schedules[1], .25);
+    expect(hunter.r3!.shadowStep?.flanked).toBe(true);
+    const hp = rear.hp;
+    hunter.r3!.seed = 3;
+    const ordinary = buildMainStrike(hunter, rear, fight.elapsed);
+    expect(ordinary.critical).toBe(true);
+    hunter.r3!.seed = 3;
+    Object.assign(hunter, { attackIn: 0, engaged: true });
+    fight.step(.02);
+    expect(hp - rear.hp).toBeCloseTo(ordinary.physical + rawBonus * .9, 6);
+    expect(front.hp).toBe(150 - splashDamage);
+    expect(rear.r3?.poison).toHaveLength(1);
+    expect(front.r3?.poison).toBeUndefined();
+    expect(lastTechnique(fight, 'Đột kích')).toEqual([hunter.id]);
+    expect(hunter.r3!.shadowStep?.strikeUntil).toBeUndefined();
+  }
+});
+
+test('R3.1 #1 boost survives a dodge but expires and never applies to buildings', () => {
+  const hunter = assassin();
+  const front = holdLine('shield', 'enemy', 1, 476);
+  const rear = techniqueDuelist('enemy', 2, [69]);
+  Object.assign(rear, { x: 500, attackIn: 99 });
+  const fight = arena(hunter, front, rear);
+  Object.assign(hunter, { hp: 20, attackIn: 99 });
+  advanceR3F(fight, r3Schedules[0], .25);
+  rear.r3!.seed = 1;
+  Object.assign(hunter, { attackIn: 0, engaged: true });
+  fight.step(.02);
+  expect(lastTechnique(fight, 'Né đòn')).toEqual([rear.id]);
+  expect(hunter.r3!.shadowStep?.strikeUntil).toBeDefined();
+  fight.units = [hunter];
+  Object.assign(hunter, { x: 830, attackIn: 0, engaged: true });
+  fight.step(.02);
+  expect(DEMO.baseHp - fight.enemyHp).toBe(11);
+  expect(hunter.r3!.shadowStep?.strikeUntil).toBeDefined();
+  hunter.attackIn = 99;
+  advanceR3F(fight, r3Schedules[1], 3);
+  Object.assign(hunter, { x: 494, attackIn: 0, engaged: true });
+  rear.r3!.seed = 7;
+  fight.units.push(rear);
+  fight.step(.02);
+  expect(rear.maxHp - rear.hp).toBeCloseTo(9.9);
+  expect(lastTechnique(fight, 'Đột kích')).toEqual([]);
+});
+
+test('R3.1 #1 only enters a clear rear gap within range, including near the base gate', () => {
+  for (const [frontX, rearX] of [[476, 481], [476, 538], [832, 836]]) {
+    const hunter = assassin();
+    hunter.hp = 20;
+    if (rearX === 836) hunter.x = 800;
+    const fight = arena(hunter, holdLine('shield', 'enemy', 1, frontX), holdLine('shield', 'enemy', 2, rearX));
+    fight.step(.02);
+    expect(hunter.r3!.shadowStep).toBeUndefined();
+  }
+  const hunter = assassin();
+  Object.assign(hunter, { x: 800, hp: 20, attackIn: 99 });
+  const fight = arena(hunter, holdLine('shield', 'enemy', 1, 818), holdLine('shield', 'enemy', 2, 836));
+  advanceR3F(fight, r3Schedules[1], .25);
+  expect(hunter.x).toBe(830);
+  expect(fight.enemyHp).toBe(DEMO.baseHp);
+});
+
+test('R3.1 #1 ranged chooses the deepest reachable foe only with live offensive projectile mechanics', () => {
+  for (const [weapon, extraCards, flying] of [
+    ['spellbook', [], true], ['scepter', [], true], ['javelin', [], true], ['stiletto', [4], true], ['short_sword', [39], true],
+    ['spear', [], false], ['spirit', [], false],
+  ] as const) {
+    const hunter = assassin([1, ...extraCards], weapon);
+    const front = holdLine('shield', 'enemy', 1, 472);
+    const near = holdLine('gladiator', 'enemy', 2, 486);
+    const rear = holdLine('axe', 'enemy', 3, 504);
+    const distant = holdLine('shield', 'enemy', 4, 590);
+    const rearHp = rear.hp *= .7;
+    distant.hp = 1;
+    const fight = arena(hunter, front, near, rear, distant);
+    if (flying || weapon === 'spirit') hunter.hp = 20;
+    fight.step(.02);
+    const shot = fight.projectiles[0];
+    expect(Boolean(shot)).toBe(flying);
+    hunter.attackIn = 99;
+    advanceR3F(fight, r3Schedules[0], .35);
+    expect(rear.hp < rearHp).toBe(flying);
+    expect(distant.hp).toBe(1);
+    expect(hunter.r3!.shadowStep).toBeUndefined();
+    if (weapon === 'spear') expect(front.hp).toBe(140);
+    if (weapon === 'javelin') {
+      hunter.hp = 20;
+      Object.assign(hunter, { attackIn: 0, engaged: true });
+      fight.step(.02);
+      expect(fight.projectiles).toHaveLength(0);
+      expect(front.hp).toBe(145);
+      expect(hunter.r3!.shadowStep).toBeUndefined();
+    }
+  }
+});
+
+test('R3.1 #1 ranged resolves a tie at the deepest position by higher HP percent, then ID', () => {
+  for (const reverse of [false, true]) {
+    const hunter = assassin([1], 'spellbook');
+    const front = holdLine('shield', 'enemy', 1, 476);
+    const archer = holdLine('gladiator', 'enemy', 2, 506);
+    const wounded = holdLine('shield', 'enemy', 3, 506);
+    const peer = holdLine('gladiator', 'enemy', 4, 506);
+    wounded.hp *= .7;
+    const rear = [archer, wounded, peer];
+    const fight = arena(hunter, front, ...(reverse ? rear.reverse() : rear));
+    advanceR3F(fight, r3Schedules[1], .38);
+    expect([front.hp, archer.hp, wounded.hp, peer.hp]).toEqual([150, 17, 105, 38]);
+  }
+});
+
+test('R3.1 #1 Solo Mirror and seeded PvE replay identical activations on both step schedules', () => {
+  for (const schedule of r3Schedules) for (const mode of ['solo', 'raid', 'line', 'command'] as const) {
+    const fight = new Battle();
+    expect(fight.setCustomBuild(0, assassin().profile!.build)).toBe(true);
+    expect(fight.setMode(mode)).toBe(true);
+    function run(seed?: number) {
+      fight.start(seed);
+      expect(fight.summon('friendly', 0)).toBe(true);
+      Object.assign(fight.units[0], { x: 470, hp: 20, speed: 0, attackIn: 99 });
+      if (mode === 'solo') {
+        expect(fight.getSideSlotProfile('enemy', 0)).toEqual(fight.getSideSlotProfile('friendly', 0));
+        expect(fight.summon('enemy', 0)).toBe(true);
+        Object.assign(fight.units[1], { x: 490, hp: 20, speed: 0, attackIn: 99 });
+      }
+      fight.units.push(holdLine('shield', 'enemy', 101, 480), holdLine('shield', 'enemy', 102, 520),
+        holdLine('shield', 'friendly', 103, 480), holdLine('shield', 'friendly', 104, 440));
+      const hash = createHash('sha256');
+      const starts = [];
+      for (let i = 0; fight.phase === 'running' && fight.elapsed < 10; i++) {
+        fight.step(schedule[i % schedule.length]);
+        starts.push(...lastTechnique(fight, 'Ám Bộ'));
+        hash.update(JSON.stringify([fight, fight.cardEffects.events, fight.projectiles, fight.challengeRoster]));
+      }
+      expect(starts).toEqual(mode === 'solo' ? [0, 1] : [0]);
+      return hash.digest('hex');
+    }
+    expect(run(mode === 'solo' ? undefined : 3)).toBe(run());
+  }
 });
 
 test('Full72 C #4 #26 #39 projectiles have flight, loss, return and real damage', () => {
@@ -1785,6 +2143,192 @@ test('Full72 D #19 #71 distinct enchant types open real additional damage and sp
   expect(fight.cardEffects.events).toContainEqual(expect.objectContaining({ kind: 'elemental-hit', unitId: 1, element: 'fire', amount: 4.9 }));
   expect(secondary.hp).toBe(143);
   expect(fight.cardEffects.events.filter(effect => effect.kind === 'elemental-hit' && effect.unitId === 2)).toHaveLength(3);
+});
+
+const mageEnchantIds = ['fire_enchant_20', 'ice_enchant_21', 'electric_enchant_22', 'light_enchant_23', 'dark_enchant_24'] as const;
+const mageWeapons = ['spellbook', 'scepter'] as const;
+
+test('R3.1B mage compatibility preserves 23 originals, socket caps, fees and forbidden equipment', () => {
+  for (const weapon of mageWeapons) {
+    const kit = equipped(weapon, false, null, 'vital_charm');
+    for (const supportCardId of mageEnchantIds) expect(validateBuild({ ...kit, supportCardId }).valid).toBe(true);
+    for (const [rarity, max] of Object.entries(SOCKET_CAPACITY)) for (const count of [0, 1, 2, 3, 4]) {
+      const cardSockets = { core: ['r3_19'], accessory: ['r3_71'], weapon: mageEnchantIds.slice(0, count) } as const;
+      const draft = { ...kit, cardSockets, equipment: { ...kit.equipment, socketRarity: { weapon: rarity as keyof typeof SOCKET_CAPACITY } } };
+      expect(validateBuild(draft).valid).toBe(count <= max);
+      if (count <= max) {
+        const plain = compileBuild(kit);
+        const paid = compileBuild(draft);
+        expect([paid.cost - plain.cost, paid.cooldown - plain.cooldown]).toEqual([25 + count * 10, expect.closeTo(.85 + count * .3, 8)]);
+      }
+    }
+    const legendary = { ...kit, equipment: { ...kit.equipment, socketRarity: { weapon: 'Truyền Thuyết' as const } } };
+    expect(validateBuild({ ...legendary, cardSockets: { weapon: [mageEnchantIds[0], mageEnchantIds[0]] } }).valid).toBe(false);
+    expect(validateBuild({ ...build(weapon), cardSockets: { accessory: ['r3_71'] } }).valid).toBe(false);
+    expect(validateBuild({ ...equipped(weapon, false, null, 'whetstone'), cardSockets: { accessory: ['r3_71'] } }).valid).toBe(false);
+    expect(validateBuild(build(weapon, true)).valid).toBe(false);
+    expect(validateBuild({ ...kit, cardSockets: { weapon: ['r3_37'] } }).valid).toBe(false);
+  }
+  for (const id of mageEnchantIds) {
+    const supported = BUILD_WEAPONS.filter(weapon => validateBuild({ ...build(weapon.id), supportCardId: id }).valid).map(w => w.id);
+    expect(supported.sort()).toEqual([...ACTIVE_WEAPONS.map(w => w.id), ...mageWeapons].sort());
+  }
+  for (const weapon of ['javelin', 'hook_spear', 'spirit']) {
+    expect(validateBuild({ ...equipped(weapon, false, null, 'vital_charm'), cardSockets: { accessory: ['r3_71'] } }).valid).toBe(false);
+    expect(validateBuild({ ...build(weapon), cardSockets: { core: ['r3_19'] } }).valid).toBe(false);
+  }
+  expect(WEAPON_CATALOG.find(w => w.id === 'staff')).toMatchObject({ damageStyle: 'blunt', implementationStatus: 'catalog_only' });
+  expect(WEAPON_CATALOG.find(w => w.id === 'wand')).toMatchObject({ damageStyle: 'magic', implementationStatus: 'catalog_only' });
+  expect(validateBuild(build('staff')).valid).toBe(false);
+  expect(validateBuild(build('wand')).valid).toBe(false);
+});
+
+test('R3.1B mage Book and Scepter each deliver 0/1/2/3 elements and independent #19 and #71', () => {
+  for (const [index, weapon] of mageWeapons.entries()) for (const schedule of r3Schedules) {
+    for (const cards of [[], [19], [71], [19, 71]]) for (const count of [0, 1, 2, 3]) {
+      const mage = techniqueDuelist('friendly', 0, cards, weapon, false, 'vital_charm', mageEnchantIds.slice(0, count));
+      const primary = holdLine('shield', 'enemy', 1, 480);
+      const secondary = holdLine('shield', 'enemy', 2, 500);
+      const fight = arena(mage, primary, secondary);
+      fight.step(schedule[0]);
+      expect(fight.projectiles.map(shot => shot.mode)).toEqual(['magic']);
+      expect(primary.hp).toBe(150);
+      mage.attackIn = 99;
+      let hits: CardEffect[] = [];
+      while (fight.projectiles.length) {
+        fight.step(schedule[1] ?? schedule[0]);
+        hits = [...fight.cardEffects.events];
+      }
+      const archmage = cards.includes(19), mastery = cards.includes(71);
+      const elements = [3, 2, 2].slice(0, count).map(damage => damage * (archmage && count >= 2 ? 1.3 : 1)
+        + (mastery && count >= 2 ? 1 : 0));
+      const splash = archmage && count === 3 ? 7 : 0;
+      expect(150 - primary.hp).toBeCloseTo([21, 16][index] + elements.reduce((a, b) => a + b, 0));
+      expect(150 - secondary.hp).toBeCloseTo([0, 9][index] + splash);
+      expect(hits.filter(event => event.kind === 'elemental-hit' && event.unitId === 1)).toHaveLength(count);
+      expect(hits.filter(event => event.kind === 'elemental-hit' && event.unitId === 2)).toHaveLength(splash ? 3 : 0);
+      expect(secondary.burn).toBeUndefined();
+      expect(secondary.frozenUntil).toBeUndefined();
+      expect(secondary.paralyzedUntil).toBeUndefined();
+      if (!count) expect(hits.filter(event => 'element' in event)).toEqual([]);
+    }
+  }
+});
+
+test('R3.1B mage crit and MDEF apply to neutral magic, elemental resistance caps status rolls and shared shield spill is exact', () => {
+  for (const weapon of mageWeapons) for (const [elementSeed, shield] of [[1, false], [2, true]] as const) {
+    const mage = techniqueDuelist('friendly', 0, [32], weapon, false, 'vital_charm', ['fire_enchant_20']);
+    mage.elementSeed = elementSeed; // 369 or 738 bp, around the 400 bp threshold after the 80% cap.
+    const target = techniqueDuelist('enemy', 1, [56], 'mace', shield);
+    const kit = target.profile!.build;
+    target.profile = compileBuild({ ...kit, cardSockets: { armor: ['r3_56', 'fire_armor_48'],
+      accessory: ['fire_accessory_60', 'magic_resistance_67'] } });
+    target.attackIn = 99;
+    const fight = arena(mage, target);
+    const hits: CardEffect[] = [];
+    for (let i = 0; i < 14; i++) {
+      fight.step(.02);
+      hits.push(...fight.cardEffects.events);
+    }
+    // Vỏ dày suppresses the +15 crit points from Đúc đặc.
+    expect(full72Stats(target, 0)).toMatchObject({ defense: 28, magicDefense: 8 });
+    const normal = Math.round(((weapon === 'spellbook' ? 21 : 16) + 2) * .92 * 100) / 100;
+    const combined = normal + 1.5;
+    expect(target.maxHp - target.hp).toBeCloseTo(shield ? 0 : combined);
+    expect(hits.some(event => event.kind === 'resistance' && event.prevented)).toBe(shield);
+    expect(Boolean(target.burn?.length)).toBe(!shield);
+    if (shield) expect(30 - target.shieldHp!).toBe(Math.ceil(combined * .85));
+    else expect(hits).toContainEqual(expect.objectContaining({ kind: 'elemental-hit', element: 'fire', amount: 1.5 }));
+  }
+  const critical = techniqueDuelist('friendly', 0, [32, 42], 'scepter', false, 'vital_charm', ['ice_enchant_21']);
+  critical.r3!.seed = 3;
+  critical.elementSeed = 1;
+  const main = holdLine('shield', 'enemy', 1, 480);
+  const secondary = holdLine('shield', 'enemy', 2, 500);
+  const fight = arena(critical, main, secondary);
+  const events: CardEffect[] = [];
+  for (let i = 0; i < 12; i++) { fight.step(.02); events.push(...fight.cardEffects.events); }
+  expect(main.hp).toBeCloseTo(150 - 18 * 2.1 - 2);
+  expect(secondary.hp).toBe(141);
+  expect(events.some(event => event.kind === 'technique' && event.label === 'Chí mạng')).toBe(true);
+  expect(events.some(event => event.kind === 'technique' && event.label.startsWith('Sát thương chuẩn'))).toBe(false);
+  expect(secondary.frozenUntil).toBeUndefined();
+});
+
+test('R3.1B mage area hits up to three live enemies by impact radius, has no secondary procs and respects ward', () => {
+  const mage = techniqueDuelist('friendly', 0, [19, 71], 'scepter', false, 'vital_charm', mageEnchantIds.slice(0, 3));
+  mage.elementSeed = 1;
+  const primary = holdLine('shield', 'enemy', 1, 480);
+  const ward = techniqueDuelist('enemy', 2, [75]);
+  Object.assign(ward, { x: 485, attackIn: 99 });
+  const nearby = holdLine('shield', 'enemy', 3, 500);
+  const fringe = holdLine('shield', 'enemy', 4, 516);
+  const fourth = holdLine('shield', 'enemy', 5, 514);
+  const ally = holdLine('shield', 'friendly', 6, 451);
+  const fight = arena(mage, primary, ward, nearby, fringe, fourth, ally);
+  fight.elapsed = 6;
+  fight.step(.02);
+  fourth.x = 516;
+  let events: CardEffect[] = [];
+  for (let i = 0; i < 12; i++) { fight.step(.02); events.push(...fight.cardEffects.events); }
+  expect([ward.hp, nearby.hp, fringe.hp, fourth.hp, ally.hp]).toEqual([ward.maxHp, 134, 143, 150, 150]);
+  expect(primary.burn).toHaveLength(1);
+  expect(nearby.burn).toBeUndefined();
+  expect(events.filter(event => event.kind === 'elemental-hit' && event.unitId === nearby.id)).toHaveLength(3);
+  expect(events.filter(event => event.kind === 'elemental-hit' && event.unitId === fringe.id)).toHaveLength(3);
+  for (let i = 0; i < 54; i++) {
+    fight.step(.02);
+    expect(fight.cardEffects.events.filter(event => event.kind === 'elemental-hit')).toEqual([]);
+  }
+  const blockedMage = techniqueDuelist('friendly', 0, [19], 'scepter', false, 'vital_charm', mageEnchantIds.slice(0, 3));
+  Object.assign(ward, { x: 480, attackIn: 99 });
+  const bystander = holdLine('shield', 'enemy', 3, 500);
+  const blocked = arena(blockedMage, ward, bystander);
+  blocked.elapsed = 6;
+  advanceR3F(blocked, r3Schedules[1], .35);
+  expect([ward.hp, bystander.hp]).toEqual([ward.maxHp, 150]);
+});
+
+test('R3.1B mage freeze blocks cast, rooted casts still work, and a dead lock loses the entire projectile', () => {
+  for (const weapon of mageWeapons) {
+    const mage = techniqueDuelist('friendly', 0, [19], weapon, false, 'vital_charm', mageEnchantIds.slice(0, 3));
+    const target = holdLine('shield', 'enemy', 1, 480);
+    const rear = holdLine('shield', 'enemy', 2, 498);
+    const fight = arena(mage, target, rear);
+    applyControl(mage, 'freeze', 0, .12);
+    applyControl(mage, 'root', 0, .6);
+    advanceR3F(fight, r3Schedules[0], .11);
+    expect(fight.projectiles).toHaveLength(0);
+    advanceR3F(fight, r3Schedules[0], .04);
+    expect(fight.projectiles).toHaveLength(1);
+    applyControl(mage, 'freeze', fight.elapsed, .6);
+    target.burn = [{ next: .16, until: .17, interval: 1, damage: 200 }];
+    advanceR3F(fight, r3Schedules[1], .3);
+    expect(fight.projectiles).toHaveLength(0);
+    expect(fight.units).not.toContain(target);
+    expect(rear.hp).toBe(150);
+    expect(mage.x).toBe(452);
+  }
+});
+
+test('R3.1B mage base hits stay neutral and Spirit stays a healer', () => {
+  for (const weapon of mageWeapons) {
+    const mage = techniqueDuelist('friendly', 0, [19, 71], weapon, false, 'vital_charm', mageEnchantIds.slice(0, 3));
+    mage.x = 820;
+    const fight = arena(mage);
+    fight.step(.02);
+    expect(DEMO.baseHp - fight.enemyHp).toBe(weapon === 'spellbook' ? 21 : 16);
+    expect(fight.cardEffects.events).toEqual([]);
+  }
+  const healer = techniqueDuelist('friendly', 0, [34], 'spirit');
+  const friend = holdLine('shield', 'friendly', 1, 456);
+  const foe = holdLine('shield', 'enemy', 2, 480);
+  friend.hp -= 20;
+  const fight = arena(healer, friend, foe);
+  fight.step(.02);
+  expect(fight.projectiles.map(shot => shot.mode)).toEqual(['heal']);
+  advanceR3F(fight, r3Schedules[1], .25);
+  expect([friend.hp, foe.hp]).toEqual([140, 150]);
 });
 
 test('Batch 01 #67 validates its original accessory position, both charms, sockets and actual purchase', () => {
@@ -2076,7 +2620,7 @@ test('Alignment Thermal Shock attributes no bonus to Hấp huyết or secondary 
   }
 });
 
-test('R2B catalog: all 43 source rows stay intact; 15 R2A, eight R2B, 20 catalog-only', () => {
+test('R2B catalog: all 43 source rows stay intact; 15 R2A, eight R2B, five Full72, 15 catalog-only', () => {
   expect(WEAPON_CATALOG).toHaveLength(43);
   expect(WEAPON_CATALOG.map(w => w.sourceIndex)).toEqual(Array.from({ length: 43 }, (_, i) => i + 1));
   expect(new Set(WEAPON_CATALOG.map(w => w.id)).size).toBe(43);
@@ -2084,7 +2628,8 @@ test('R2B catalog: all 43 source rows stay intact; 15 R2A, eight R2B, 20 catalog
   const added = ['pike','trident','morning_star','two_hand_mace','scimitar','falchion','short_sword','nodachi'];
   expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_r2a').map(w => w.id)).toEqual(original);
   expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_r2b').map(w => w.id)).toEqual(added);
-  expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'catalog_only')).toHaveLength(16);
+  expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'catalog_only')).toHaveLength(15);
+  expect(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_full72')).toHaveLength(5);
   expect(ACTIVE_WEAPONS.map(w => w.id)).toEqual(WEAPON_CATALOG.filter(w => w.implementationStatus === 'active_r2a' || w.implementationStatus === 'active_r2b').map(w => w.id));
   const names = ['Spear – Thương','Lance – Kỵ thương','Pike – Trường thương','Javelin – Lao phóng','Estoc - Liễu kiếm','Ji - Kích','Đinh Ba','Lao móc','Stiletto - Dao đục','Club – Chùy gỗ','Mace – Chùy chiến','Morning Star - Chùy sao','War Hammer – Búa chiến','Pollaxe','Bec de Corbin','Flail- Chùy xích','Côn nhị khúc','Trường côn-Côn','Búa chiến cán dài','Chùy 2 tay','Arming Sword','Sabre – Kiếm cong','Scimitar','Falchion- - Đao','Katana-Taichi','Đoản kiếm','Machete','Rìu chiến- Battle Axe','Rìu','Mâu','Rìu cán dài-Bardiche','Longsword','Greatsword','Đại đao  ','Nodachi / Ōdachi','Cung','Nỏ','Quyền trượng','Đũa phép','Bùa chú/ Vật tổ','Cầu phép','Tinh Linh','Sách phép'];
   expect(WEAPON_CATALOG.map(w => w.sourceName)).toEqual(names);
@@ -4427,6 +4972,87 @@ test.describe('Full72 E inline Core browser', () => {
   });
 });
 
+test.describe('R3.1B mage workshop in Player and Analysis', () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) test(`${width}x${height}`, async ({ page }, info) => {
+    const errors = observe(page);
+    const weapon = width === 390 || width === 667 ? 'spellbook' : 'scepter';
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":2}'));
+    await page.goto('./');
+    const use = (selector: string) => width < 1000 ? page.locator(selector).tap() : page.locator(selector).click();
+    const weaponPicker = async (id: string) => {
+      await use('[data-equipment="weapon"]');
+      await use(`#equipment-choices [data-choice="${id}"]`);
+    };
+    await use('#go-workshop');
+    await weaponPicker(weapon);
+    await expect(page.locator('#visual-behavior')).toContainText('Phép vô hệ nếu không gắn Yểm phép');
+    if (weapon === 'scepter') await expect(page.locator('#visual-behavior')).toContainText('tối đa 3 địch phụ');
+    await use('[data-inventory="cards"]');
+    const list = page.locator('#inline-cards');
+    const filter = list.getByRole('combobox', { name: 'Trang bị' });
+    await filter.selectOption('core');
+    await list.getByRole('button', { name: /^Chi tiết #19 / }).click();
+    await expect(page.locator('#card-detail-play-effect')).toContainText('hai Yểm phép khác hệ');
+    await expect(page.locator('#card-detail-play-effect')).toContainText('Ba hệ');
+    await use('#close-card-library');
+    await filter.selectOption('weapon');
+    await use('#inline-cards [data-card-stt="20"]');
+    await expect(page.locator('[data-position="weapon"]')).toContainText('#20');
+    await weaponPicker('javelin');
+    await expect(page.locator('#draft-status')).toContainText('Đã bỏ Yểm phép');
+    await weaponPicker(weapon);
+    await use('[data-inventory="cards"]');
+    await filter.selectOption('weapon');
+    await use('#inline-cards [data-card-stt="20"]');
+    const applied = page.locator('#summon .slot-card');
+    await expect(applied).toBeHidden();
+    await use('#apply-custom');
+    await expect(applied).toContainText('#20');
+    await page.locator('.equipment-editor').screenshot({ path: info.outputPath('mage-build.png') });
+    await use('#go-battle');
+    await use('#play-start');
+    await expect(page.locator('#bot-slots .slot-card').first()).toHaveText(await applied.innerText());
+    await use('#summon');
+    await page.waitForFunction(() => JSON.parse(document.querySelector<HTMLCanvasElement>('#battlefield canvas')
+      ?.dataset.cardEffects ?? '[]').some((event: CardEffect) => event.kind === 'elemental-hit'
+        && event.element === 'fire' && event.side === 'enemy'), undefined, { timeout: 15_000 });
+    await page.locator('#battlefield canvas').screenshot({ path: info.outputPath('mage-combat.png') });
+    await use('#play-replay');
+    await expect(applied).toContainText('#20');
+    for (const mode of width === 1440 ? ['raid', 'line', 'command'] : ['raid']) {
+      await use('#play-prepare');
+      await use(`#play-stage-list [data-stage="${mode}"]`);
+      await use('#tab-battle');
+      await use('#play-start');
+      await expect(page.locator('#battle-status')).toHaveAttribute('data-mode', mode);
+      const roster = page.locator('#bot-roster-info');
+      const seed = await roster.textContent();
+      expect(seed).toMatch(/Seed \d+/);
+      await use('#summon');
+      await expect(page.locator('#summon')).toHaveAttribute('data-state', 'cooling');
+      await use('#play-replay');
+      await expect(roster).toHaveText(seed!);
+    }
+    await use('#play-prepare');
+    await use('#open-settings');
+    await page.locator('input[name="ui-mode"][value="dev"]').check();
+    await use('#close-settings');
+    const panel = page.locator('#workshop');
+    if (!(await panel.evaluate(node => (node as HTMLDetailsElement).open))) await use('#workshop summary');
+    const select = page.locator('#custom-weapon');
+    await select.selectOption(weapon === 'scepter' ? 'spellbook' : 'scepter');
+    await page.locator('#custom-support-card').selectOption('ice_enchant_21');
+    await expect(page.locator('[data-position="weapon"]')).toContainText('#21');
+    await expect(applied).toContainText('#20');
+    await use('#apply-custom');
+    await expect(applied).toContainText('#21');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe('R3-18 Player and Dev views', () => {
   test.use({ hasTouch: true });
   for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'desktop'} keeps workshop and live combat through both views`, async ({ page }, info) => {
@@ -4866,7 +5492,7 @@ test.describe('R4C preset sprites', () => {
     }
     await activate('#setup');
     await expect(canvas).toHaveAttribute('data-rig-count', '0');
-    await expect(canvas).toHaveAttribute('data-display-objects', '2');
+    await expect(canvas).toHaveAttribute('data-display-objects', '4');
     await expect(canvas).toHaveAttribute('data-texture-count', textures!);
     await activate('[data-kind="gladiator"]');
     await activate('[data-kind="hammer"]');
@@ -4886,7 +5512,7 @@ test.describe('R4C preset sprites', () => {
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await activate('#start');
-    await expect(canvas).toHaveAttribute('data-display-objects', '2');
+    await expect(canvas).toHaveAttribute('data-display-objects', '4');
     await activate('#setup');
     await activate('#workshop summary');
     await page.locator('#custom-weapon').selectOption('bardiche');
@@ -4959,12 +5585,12 @@ test.describe('R2W1 visual integration', () => {
       await expect(page.locator('#summon')).toHaveAttribute('data-unit-type', 'sword');
     }
     await page.locator('[data-equipment="weapon"]').focus(); await page.keyboard.press('Enter');
-    await expect(page.locator('.equipment-choice')).toHaveCount(27);
+    await expect(page.locator('.equipment-choice')).toHaveCount(28);
     await expect(page.locator('#equipment-choices .equipment-picture canvas')).toHaveCount(22);
     const fallbacks = page.locator('.equipment-choice').filter({ hasText: 'Chưa có sprite' });
-    await expect(fallbacks).toHaveCount(5);
+    await expect(fallbacks).toHaveCount(6);
     expect((await fallbacks.evaluateAll(items => items.map(item => item.getAttribute('data-choice')))).sort())
-      .toEqual(['bardiche', 'hook_spear', 'javelin', 'spellbook', 'spirit']);
+      .toEqual(['bardiche', 'hook_spear', 'javelin', 'scepter', 'spellbook', 'spirit']);
     const spear = page.locator('[data-choice="spear"]');
     await spear.focus(); await page.keyboard.press('Space');
     await expect(page.locator('[data-choice="spear"]')).toBeFocused();
@@ -5045,7 +5671,7 @@ test.describe('R2W1 visual integration', () => {
       maxUnits = Math.max(maxUnits, result.count);
       expect(result.rigs.length).toBe(result.count);
       expect(new Set(result.rigs.map(r => r.id)).size).toBe(result.count);
-      expect(result.objects).toBe(2 + result.count * 2);
+      expect(result.objects).toBe(4 + result.count * 2);
       // Phaser Text owns one canvas texture per unit label; sprite sheets stay shared.
       expect(result.textures).toBe(Number(textureCount) + result.count);
       for (const rig of result.rigs) {
@@ -5075,7 +5701,7 @@ test.describe('R2W1 visual integration', () => {
     for (let cycle = 0; cycle < 3; cycle++) {
       await page.locator('#start').click();
       await expect(canvas).toHaveAttribute('data-rig-count', '0');
-      await expect(canvas).toHaveAttribute('data-display-objects', '2');
+      await expect(canvas).toHaveAttribute('data-display-objects', '4');
       await expect(canvas).toHaveAttribute('data-texture-count', textureCount!);
       await page.locator('#summon').click(); await expect(canvas).toHaveAttribute('data-rig-count', '1');
     }
@@ -5184,7 +5810,7 @@ test.describe('R2W2 appearance browser', () => {
     while(Date.now()-started<11000){
       const reading=await canvas.evaluate(c=>({rigs:JSON.parse(c.dataset.rigs!) as RigReading[],units:Number(c.dataset.unitCount),textures:Number(c.dataset.textureCount),objects:Number(c.dataset.displayObjects)}));
       peak=Math.max(peak,reading.units);expect(reading.rigs).toHaveLength(reading.units);
-      expect(reading.objects).toBe(2+reading.units*2);expect(reading.textures).toBe(textureCount+reading.units);
+      expect(reading.objects).toBe(4+reading.units*2);expect(reading.textures).toBe(textureCount+reading.units);
       for(const rig of reading.rigs){seen.add(rig.facing+':'+rig.appearanceId);expect(rig.anchorError).toBeLessThan(1e-9);expect(rig.supportError).toBeLessThan(1e-9);}
       await page.waitForTimeout(40);
     }
@@ -5811,7 +6437,7 @@ test.describe('R2A production workshop', () => {
     const errors=observe(page);await page.setViewportSize({width:390,height:844});await gotoAnalysis(page);
     await page.locator('#workshop summary').focus();await page.keyboard.press('Enter');
     await expect(page.locator('#custom-weapon optgroup')).toHaveCount(6);
-    await expect(page.locator('#custom-weapon option')).toHaveCount(27);
+    await expect(page.locator('#custom-weapon option')).toHaveCount(28);
     await page.locator('#custom-slot').selectOption('3');
     await page.locator('#custom-weapon').selectOption('spear');
     await expect(page.locator('#custom-behavior')).toContainText('Tự lùi 48/s');
@@ -5864,7 +6490,7 @@ test.describe('R2A production workshop', () => {
     const errors = observe(page); await gotoAnalysis(page);
     await expect(page.locator('#workshop')).not.toHaveAttribute('open');
     await page.locator('#workshop summary').click();
-    await expect(page.locator('#custom-weapon option')).toHaveCount(27);
+    await expect(page.locator('#custom-weapon option')).toHaveCount(28);
     const slot = i % 5;
     await page.locator('#custom-slot').selectOption(String(slot));
     await page.locator('#custom-weapon').selectOption(weapon.id);

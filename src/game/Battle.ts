@@ -2,14 +2,14 @@ import { compileBuild, ELEMENT_RULES, findSupportCard, HP_REGEN_INTERVAL, profil
   TEMP_R2A_CORE, TEMP_R2A_SHIELD, TEMP_R3F, TEMP_R3_ALIGN, validateBuild } from './UnitBuild';
 import type { CardSockets, CompiledUnitProfile, Element, UnitBuild } from './UnitBuild';
 import type { AppearanceId } from './Appearance';
-import { compileCombatBehavior, SINGLE_TARGET } from './WeaponCatalog';
+import { BUILD_WEAPONS, compileCombatBehavior, SINGLE_TARGET, SPELL_SECONDARY_LIMIT, spellAttackOf } from './WeaponCatalog';
 import type { CombatBehavior } from './WeaponCatalog';
 import { absoluteWard, applyTechniqueStatus, broadStatusResistance, buildMainStrike, cleanseTechnique, combatHp,
-  droppedWeapon, factionTechnique, full72Stats, hasTechnique, needsCleanse, nonAttacking, physicalTechniqueDamage,
+  droppedWeapon, factionTechnique, full72Stats, hasTechnique, magicTechniqueDamage, needsCleanse, nonAttacking, physicalTechniqueDamage,
   rollTechnique, throwingWeapon, tickPoison } from './Full72Combat';
 import type { Full72State, MinionKind } from './Full72Combat';
 import { gainKillCredit, guardianFor, tickArmy, tryRevive, updateArmyAuras } from './Full72Army';
-import { TEMP_R3_FULL72 } from './Full72Cards';
+import { TEMP_R31_ASSASSIN, TEMP_R3_FULL72 } from './Full72Cards';
 
 // Shared rules; all combat values remain provisional, not locked balance.
 export const DEMO = Object.freeze({
@@ -345,23 +345,29 @@ type Attack = {
 type Projectile = { attack: Attack; from: number; launch: number; arrives: number; launched: boolean };
 
 const actionUntil = (unit: Unit) => longestControl(longestControl(unit.frozenUntil, unit.paralyzedUntil), unit.r3?.stunnedUntil);
+const movementUntil = (unit: Unit) => longestControl(actionUntil(unit), unit.rootedUntil);
+const hasOffensiveProjectile = (unit: Unit) =>
+  Boolean(spellAttackOf(unit.profile?.weaponId)) || throwingWeapon(unit) || hasTechnique(unit, 39);
+const shadowHidden = (unit: Unit, now: number) => activeUntil(unit.r3?.shadowStep?.hiddenUntil, now);
 function techniqueCue(effects: CardEffect[], unit: Unit, label: string) {
   addCardEffect(effects, { kind: 'technique', unitId: unit.id, side: unit.side, x: unit.x, label });
 }
 const enchantKinds = (unit: Unit) => new Set(profileCards(unit.profile)
   .flatMap(card => 'element' in card && !('damageReduction' in card) ? [card.element] : [])).size;
+const ARCHMAGE_SPLASH_RADIUS = 36;
 
 type ElementalHit = ElementalDamage & {
   unit: Unit;
   target: Unit;
   chanceReduction: number;
   preventedDamage: number;
+  canProc: boolean;
 };
 
 type Proc = 'applied' | 'resisted' | undefined;
 function rollElementalStatus(hit: ElementalHit, effective: number, targetSurvives: boolean): Proc {
   const { unit, element, chanceReduction } = hit;
-  if (!targetSurvives || effective <= 0 || element === 'light' || unit.elementSeed === undefined) return undefined;
+  if (!hit.canProc || !targetSurvives || effective <= 0 || element === 'light' || unit.elementSeed === undefined) return undefined;
   const roll = nextElementRoll(unit);
   const { chance } = ELEMENT_RULES[element];
   if (roll >= chance * 100) return undefined;
@@ -378,6 +384,7 @@ function planThermal(hits: readonly ElementalHit[], rawDamage: ReadonlyMap<Unit,
   const outcomes = new Map<Unit, ReturnType<typeof damageOutcome>>();
   const fires = new Set<Unit>(), freezes = new Set<Unit>();
   for (const hit of hits) {
+    if (!hit.canProc) continue;
     const { element, target, amount } = hit;
     const damage = rawDamage.get(target)!;
     const outcome = outcomes.get(target) ?? damageOutcome(target, damage);
@@ -634,14 +641,18 @@ export class Battle {
       unit.attackIn -= actionTime;
       unit.flash = Math.max(0, unit.flash - actionTime);
     }
+    if (advanced) {
+      this.finishShadowSteps(effects);
+      this.activateShadowSteps(effects);
+    }
     // Move Spears first: pursuers must approach their new position, not stop at the old one.
     // Each group still uses one snapshot for both sides; allies may overlap, opponents may not cross.
     for (const support of [true, false]) {
       const moves = this.units.filter(unit => unit.hp > 0 && isSupport(unit) === support)
         .map(unit => {
-          const until = longestControl(actionUntil(unit), unit.rootedUntil);
+          const until = movementUntil(unit);
           const time = timeAfterStatus(until, this.elapsed, dt);
-          return { unit, x: time > 0 ? this.nextX(unit, time) : unit.x };
+          return { unit, x: time > 0 && !unit.r3?.shadowStep?.dash ? this.nextX(unit, time) : unit.x };
         });
       for (const { unit, x } of moves) unit.x = x;
       this.assertBattleInvariant();
@@ -659,7 +670,8 @@ export class Battle {
     });
     const paidHealth: Unit[] = [];
     for (const unit of [...this.units].sort((a, b) => a.id - b.id)) {
-      if (unit.hp <= 0 || nonAttacking(unit) || timeAfterStatus(actionUntil(unit), this.elapsed, dt) === 0) continue;
+      if (unit.hp <= 0 || nonAttacking(unit) || unit.r3?.shadowStep?.dash
+        || timeAfterStatus(actionUntil(unit), this.elapsed, dt) === 0) continue;
       const healing = unit.profile?.weaponId === 'spirit';
       const stats = unit.r3 ? full72Stats(unit, this.elapsed) : undefined;
       const targetInfo = healing ? this.healTarget(unit) : this.attackTarget(unit, stats?.range ?? unit.attackRange);
@@ -685,16 +697,14 @@ export class Battle {
         unit.flash = 0.15;
         const behavior = behaviorOf(unit);
         const cards = profileCards(unit.profile).map(card => findSupportCard(card.id)!);
+        const mode = healing ? 'heal' : spellAttackOf(unit.profile?.weaponId) ? 'magic'
+          : droppedWeapon(unit, this.elapsed) ? 'bare' : throwingWeapon(unit) ? 'throw' : hasTechnique(unit, 39) ? 'blade' : undefined;
         const cardSplash = cards.find(card => card.kind === 'shockwave')?.definition.splash;
         const evolved = hasTechnique(unit, 19) && enchantKinds(unit) >= 3;
-        const radius = cardSplash?.radius ?? (behavior.kind === 'splash' ? behavior.radius + EPSILON : evolved ? 36 : undefined);
-        const splash = radius !== undefined && target ? this.units
-          .filter(other => other !== target && other.side !== unit.side && other.hp > 0
-            && Math.abs(other.x - target.x) <= radius)
-          .sort((a, b) => Math.abs(a.x - target.x) - Math.abs(b.x - target.x) || a.id - b.id) : [];
+        const radius = cardSplash?.radius
+          ?? (behavior.kind === 'splash' ? behavior.radius + EPSILON : evolved ? ARCHMAGE_SPLASH_RADIUS : undefined);
+        const splash = mode !== 'magic' && radius !== undefined && target ? this.splashTargets(target, radius) : [];
         const splashDamage = cardSplash?.damage ?? (behavior.kind === 'splash' ? behavior.damage : 0);
-        const mode = healing ? 'heal' : unit.profile?.weaponId === 'spellbook' ? 'magic'
-          : droppedWeapon(unit, this.elapsed) ? 'bare' : throwingWeapon(unit) ? 'throw' : hasTechnique(unit, 39) ? 'blade' : undefined;
         const attack: Attack = { unit, target, primaryDamage: stats?.attack ?? unit.damage, splash, splashDamage, cards, ...(mode ? { mode } : {}) };
         if (hasTechnique(unit, 42)) paidHealth.push(unit);
         if (mode === 'bare') {
@@ -733,7 +743,7 @@ export class Battle {
     let bodyDamageByTarget: Map<Unit, number> | undefined;
     let beforeShockwave: Map<Unit, number> | undefined;
     const healingHits: Attack[] = [];
-    const addElementalHits = (unit: Unit, target: Unit, cards: readonly CardEntry[], primary = true) => {
+    const addElementalHits = (unit: Unit, target: Unit, cards: readonly CardEntry[], primary = true, canProc = true) => {
       const art = primary && (hasTechnique(unit, 19) || hasTechnique(unit, 71)) ? enchantKinds(unit) : 0;
       for (const card of cards) {
         if (card.kind !== 'enchant') continue;
@@ -742,7 +752,7 @@ export class Battle {
           + (art >= 2 && hasTechnique(unit, 71) ? 1 : 0));
         const { amount, chanceReduction } = mitigateElement(target, { element, amount: raw });
         damageByTarget.set(target, damageByTarget.get(target)! + amount);
-        elementalHits.push({ unit, target, element, amount, chanceReduction, preventedDamage: centiHp(raw - amount) });
+        elementalHits.push({ unit, target, element, amount, chanceReduction, preventedDamage: centiHp(raw - amount), canProc });
         note(unit, target, amount);
         (beforeElement ??= new Map()).set(target, target.hp + armorPools(target));
       }
@@ -754,6 +764,7 @@ export class Battle {
         continue;
       }
       let primaryDamage = attack.primaryDamage;
+      let shadowDamage = 0;
       if (target) {
         if (advanced) {
           if (absoluteWard(target, this.elapsed)) {
@@ -773,15 +784,41 @@ export class Battle {
               techniqueHits.push({ unit, target, critical: strike.critical });
               beforeTechnique.set(target, target.hp + armorPools(target));
             }
-            note(unit, target, primaryDamage + strike.trueDamage);
+            const shadow = unit.r3?.shadowStep;
+            if (!attack.mode && shadow && activeUntil(shadow.strikeUntil, this.elapsed)
+              && primaryDamage + strike.trueDamage > 0) {
+              const nativeDamage = BUILD_WEAPONS.find(weapon => weapon.id === unit.profile?.weaponId)!.damagePhysicalWeapon;
+              const { rawDamageCap, weaponShare } = TEMP_R31_ASSASSIN;
+              shadowDamage = physicalTechniqueDamage(Math.min(rawDamageCap, nativeDamage * weaponShare), target, this.elapsed);
+              delete shadow.strikeUntil;
+              techniqueCue(effects, unit, 'Đột kích');
+            }
+            note(unit, target, primaryDamage + strike.trueDamage + shadowDamage);
           }
         }
         attack.primaryDamage = primaryDamage;
-        damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + primaryDamage);
+        damageByTarget.set(target, (damageByTarget.get(target) ?? 0) + primaryDamage + shadowDamage);
         if (cards.some(card => card.kind === 'lifesteal')) {
           (bodyDamageByTarget ??= new Map()).set(target, target.hp);
         }
-        if (primaryDamage > 0) addElementalHits(unit, target, cards);
+        if (primaryDamage > 0) {
+          addElementalHits(unit, target, cards);
+          if (attack.mode === 'magic') {
+            const area = spellAttackOf(unit.profile?.weaponId)?.splash;
+            const enchantRadius = hasTechnique(unit, 19) && enchantKinds(unit) >= 3 ? ARCHMAGE_SPLASH_RADIUS : 0;
+            const radius = Math.max(area?.radius ?? 0, enchantRadius);
+            // Resolve from the live impact point. Native splash and #19 share one list and never roll on-hit effects.
+            if (radius > 0) for (const other of this.splashTargets(target, radius).slice(0, SPELL_SECONDARY_LIMIT)) {
+              if (absoluteWard(other, this.elapsed)) continue;
+              const distance = Math.abs(other.x - target.x);
+              const magic = area && distance <= area.radius
+                ? magicTechniqueDamage(area.damage, full72Stats(other, this.elapsed).magicDefense) : 0;
+              damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + magic);
+              note(unit, other, magic);
+              if (enchantRadius > 0 && distance <= enchantRadius) addElementalHits(unit, other, cards, false, false);
+            }
+          }
+        }
       } else if (unit.side === 'friendly') this.enemyHp = Math.max(0, this.enemyHp - primaryDamage);
       else this.playerHp = Math.max(0, this.playerHp - primaryDamage);
       for (const other of splash) {
@@ -877,6 +914,16 @@ export class Battle {
       this.event = this.phase === 'won' ? 'Thắng — căn cứ địch đã bị phá. Bấm Chơi lại để thử tiếp.' : 'Thua — căn cứ ta đã bị phá. Bấm Chơi lại để thử tiếp.';
     }
     if (advanced && this.phase === 'running') for (const dead of this.units.filter(unit => unit.hp <= 0).sort((a, b) => a.id - b.id)) {
+      const shadow = dead.r3?.shadowStep;
+      if (shadow) {
+        delete shadow.dash;
+        delete shadow.hiddenUntil;
+        delete shadow.strikeUntil;
+      }
+      for (const unit of this.units) {
+        const pending = unit.r3?.shadowStep;
+        if (pending?.dash?.targetId === dead.id) delete pending.dash;
+      }
       const killer = [...(credit.get(dead) ?? [])].sort((a, b) => b[1] - a[1] || a[0].id - b[0].id)[0]?.[0];
       if (killer) gainKillCredit(killer, dead, this.elapsed);
       if (tryRevive(dead, this.units)) {
@@ -914,6 +961,7 @@ export class Battle {
           addCardEffect(effects, { ...impact(target, element), kind: 'resistance', amount: preventedDamage, prevented });
         }
       }
+      if (advanced) this.activateShadowSteps(effects);
       if (bodyDamageByTarget) healFromDamage(attacks, damageByTarget, bodyDamageByTarget, thermal?.reactions, this.elapsed, effects, beforeTrue);
       for (const target of disarmed) {
         target.shieldHp = 0;
@@ -968,6 +1016,8 @@ export class Battle {
       if (!Number.isFinite(unit.x) || unit.x < this.spawnX('friendly') - EPSILON || unit.x > this.spawnX('enemy') + EPSILON) {
         throw new Error('Battle invariant violated: unit outside lane');
       }
+      // Only an assassin that landed Ám Bộ may remain on the opposite side of the line.
+      if (unit.r3?.shadowStep?.flanked) continue;
       if (unit.side === 'friendly') friendlyFront = Math.max(friendlyFront, unit.x);
       else enemyFront = Math.min(enemyFront, unit.x);
     }
@@ -975,35 +1025,117 @@ export class Battle {
     if (this.playerHp <= 0 && this.enemyHp <= 0) throw new Error('Battle invariant violated: both bases destroyed');
   }
 
-  private targetAhead(unit: Unit): { target: Unit | undefined; distance: number } {
+  private targetAhead(unit: Unit, forAttack = false): { target: Unit | undefined; distance: number } {
     const direction = unit.side === 'friendly' ? 1 : -1;
     const baseX = unit.side === 'friendly' ? DEMO.enemyBaseX : DEMO.playerBaseX;
     const baseDistance = Math.max(0, (baseX - unit.x) * direction);
     let distance = baseDistance;
     let target: Unit | undefined;
+    let hiddenAhead = false;
     for (const other of this.units) {
       if (other.side === unit.side || other.hp <= 0) continue;
       const ahead = (other.x - unit.x) * direction;
       if (ahead < -EPSILON || ahead > baseDistance + EPSILON) continue;
+      if (forAttack && shadowHidden(other, this.elapsed)) {
+        hiddenAhead = true;
+        continue;
+      }
       if (!target || ahead < distance - EPSILON || (Math.abs(ahead - distance) <= EPSILON && other.id < target.id)) {
         target = other;
         distance = Math.max(0, ahead);
       }
     }
-    return { target, distance };
+    return { target, distance: !target && hiddenAhead ? Infinity : distance };
   }
 
   private attackTarget(unit: Unit, reach: number) {
-    const front = this.targetAhead(unit);
-    if (!hasTechnique(unit, 1)) return front;
-    const enemies = this.units.filter(other => other.side !== unit.side && other.hp > 0 && Math.abs(other.x - unit.x) <= Math.min(85, reach));
-    const score = (target: Unit) => target.maxHp + full72Stats(target, this.elapsed).defense;
-    const target = enemies.sort((a, b) => score(a) - score(b) || Math.abs(a.x - unit.x) - Math.abs(b.x - unit.x) || a.id - b.id)[0];
-    return target ? { target, distance: Math.abs(target.x - unit.x) } : front;
+    if (hasTechnique(unit, 1) && hasOffensiveProjectile(unit) && !droppedWeapon(unit, this.elapsed)) {
+      const rear = this.rearTargets(unit, reach).sort((a, b) => Math.abs(b.x - unit.x) - Math.abs(a.x - unit.x)
+        || b.hp / b.maxHp - a.hp / a.maxHp || a.id - b.id)[0];
+      if (rear) return { target: rear, distance: Math.abs(rear.x - unit.x) };
+    }
+    return this.targetAhead(unit, true);
+  }
+
+  private splashTargets(target: Unit, radius: number) {
+    return this.units.filter(other => other.side === target.side && other !== target && other.hp > 0
+      && Math.abs(other.x - target.x) <= radius)
+      .sort((a, b) => Math.abs(a.x - target.x) - Math.abs(b.x - target.x) || a.id - b.id);
+  }
+
+  private rearTargets(unit: Unit, reach: number) {
+    const front = this.targetAhead(unit).target;
+    if (!front) return [];
+    const direction = unit.side === 'friendly' ? 1 : -1;
+    return this.units.filter(other => other.side !== unit.side && other.hp > 0 && !shadowHidden(other, this.elapsed)
+      && (other.x - front.x) * direction > EPSILON && (other.x - unit.x) * direction <= reach + EPSILON);
+  }
+
+  private shadowLanding(unit: Unit, target: Unit, front: Unit): number | undefined {
+    const { dashRange, landingClearance } = TEMP_R31_ASSASSIN;
+    const direction = unit.side === 'friendly' ? 1 : -1;
+    const x = target.x - direction * landingClearance;
+    if (target.hp <= 0 || shadowHidden(target, this.elapsed) || (target.x - unit.x) * direction > dashRange + EPSILON
+      || (x - front.x) * direction < landingClearance - EPSILON) return undefined;
+    if (this.units.some(other => other.side !== unit.side && other.hp > 0
+      && Math.abs(other.x - x) < landingClearance - EPSILON)) return undefined;
+    return x; // Between the live front and a target already inside the lane.
+  }
+
+  private activateShadowSteps(effects: CardEffect[]) {
+    const { hpThreshold, dashRange, dashSeconds, hiddenSeconds } = TEMP_R31_ASSASSIN;
+    // Resolve eligibility for both sides before anyone becomes concealed.
+    const starts: { unit: Unit; target: Unit }[] = [];
+    for (const unit of this.units) {
+      if (!hasTechnique(unit, 1) || unit.r3?.shadowStep || unit.hp <= 0 || unit.hp > unit.maxHp * hpThreshold
+        || nonAttacking(unit) || !unit.profile || unit.profile.weaponId === 'spirit' || hasOffensiveProjectile(unit)
+        || activeUntil(movementUntil(unit), this.elapsed)) continue;
+      const front = this.targetAhead(unit).target;
+      if (!front) continue;
+      const target = this.rearTargets(unit, dashRange)
+        .sort((a, b) => Math.abs(a.x - unit.x) - Math.abs(b.x - unit.x) || a.id - b.id)
+        .find(other => this.shadowLanding(unit, other, front) !== undefined);
+      if (target) starts.push({ unit, target });
+    }
+    for (const { unit, target } of starts) {
+      unit.r3!.shadowStep = {
+        hiddenUntil: this.elapsed + hiddenSeconds, dash: { targetId: target.id, finishesAt: this.elapsed + dashSeconds },
+      };
+      unit.engaged = false;
+      techniqueCue(effects, unit, 'Ám Bộ');
+    }
+  }
+
+  private finishShadowSteps(effects: CardEffect[]) {
+    const landings: { unit: Unit; x: number }[] = [];
+    for (const unit of this.units) {
+      const shadow = unit.r3?.shadowStep;
+      if (!shadow?.dash || unit.hp <= 0) continue;
+      const { targetId, finishesAt } = shadow.dash;
+      const target = this.units.find(other => other.id === targetId && other.hp > 0);
+      if (!target || activeUntil(movementUntil(unit), this.elapsed)) {
+        delete shadow.dash;
+        continue;
+      }
+      if (activeUntil(finishesAt, this.elapsed)) continue;
+      delete shadow.dash;
+      const front = this.targetAhead(unit).target;
+      const x = front && this.shadowLanding(unit, target, front);
+      if (x !== undefined) landings.push({ unit, x });
+    }
+    for (const { unit, x } of landings) {
+      if (landings.some(other => other.unit.side !== unit.side
+        && Math.abs(other.x - x) < TEMP_R31_ASSASSIN.landingClearance - EPSILON)) continue;
+      unit.x = x;
+      unit.r3!.shadowStep!.flanked = true;
+      unit.r3!.shadowStep!.strikeUntil = this.elapsed + TEMP_R31_ASSASSIN.strikeSeconds;
+      techniqueCue(effects, unit, 'Vượt tuyến');
+    }
   }
 
   private healTarget(unit: Unit) {
     const target = this.units.filter(other => other.side === unit.side && other !== unit && other.hp > 0
+      && !shadowHidden(other, this.elapsed)
       && Math.abs(other.x - unit.x) <= unit.attackRange
       && (other.hp < other.maxHp || (hasTechnique(unit, 35) && needsCleanse(other, this.elapsed))))
       .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp || Math.abs(a.x - unit.x) - Math.abs(b.x - unit.x) || a.id - b.id)[0];
@@ -1181,7 +1313,15 @@ export class Battle {
     const wolf = kind === 'wolf';
     const boosted = wolf && owner.r3?.mounted;
     const hp = wolf ? boosted ? 27 : 21 : 26;
-    const unit: Unit = { id: this.nextId++, side: owner.side, kind: wolf ? 'gladiator' : 'sword', x: owner.x,
+    let x = owner.x;
+    if (owner.r3?.shadowStep?.flanked) {
+      // A summoned ally has not crossed the line with its owner.
+      const direction = owner.side === 'friendly' ? 1 : -1;
+      for (const foe of this.units) if (foe.side !== owner.side && foe.hp > 0 && !foe.r3?.shadowStep?.flanked
+        && (x - foe.x) * direction >= 0) x = foe.x - direction * TEMP_R31_ASSASSIN.landingClearance;
+      x = direction * Math.max(x * direction, this.spawnX(owner.side) * direction);
+    }
+    const unit: Unit = { id: this.nextId++, side: owner.side, kind: wolf ? 'gladiator' : 'sword', x,
       hp, maxHp: hp, damage: wolf ? boosted ? 7 : 5 : 6, speed: wolf ? 108 : 72, attackInterval: wolf ? .60 : .85,
       attackRange: 23, attackIn: .5, engaged: false, flash: 0 };
     Object.assign(this.techniqueState(unit), { summonKind: kind, summoner: owner.id, expiresAt: this.elapsed + 14 });
@@ -1212,7 +1352,7 @@ export class Battle {
     };
     const techniqueCards = cards.filter(card => findSupportCard(card.id)?.kind === 'technique').map(card => card.sourceStt);
     const mounted = custom?.build.equipment.accessory === 'wolf_mount';
-    if (techniqueCards.length || mounted || ['javelin', 'hook_spear', 'spellbook', 'spirit'].includes(custom?.weaponId ?? ''))
+    if (techniqueCards.length || mounted || spellAttackOf(custom?.weaponId) || ['javelin', 'hook_spear', 'spirit'].includes(custom?.weaponId ?? ''))
       this.techniqueState(unit, techniqueCards);
     if (mounted) {
       unit.r3!.mounted = true;

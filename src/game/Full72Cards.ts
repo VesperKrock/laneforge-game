@@ -1,3 +1,4 @@
+import { canEnchantWeapon } from './WeaponCatalog';
 import type { WeaponDefinition } from './WeaponCatalog';
 
 export type R3Position = 'core' | 'weapon' | 'armor' | 'accessory';
@@ -35,9 +36,14 @@ export const TEMP_R3_FULL72 = Object.freeze({
   controlArmor: .5, controlAccessory: .35, woundCost: 3, trueShare: .2, sacrificeTrueShare: .15,
   invulnerableDelay: 6, invulnerableTime: 3, invulnerableCycle: 14,
 });
+export const TEMP_R31_ASSASSIN = Object.freeze({
+  hpThreshold: .4, dashRange: 85, landingClearance: 6, dashSeconds: .2,
+  hiddenSeconds: 1, strikeSeconds: 3, weaponShare: .2, rawDamageCap: 6,
+});
 
 export const FULL72_CARDS = Object.freeze([
-  technique(1, 'Thợ săn tiền thưởng (sát thủ)', rare, 'core', 8, .3, 'Trong 85 đơn vị, ưu tiên địch có HP tối đa và DEF thấp. Chỉ đánh khi mục tiêu vào tầm. Vẫn dừng trước tuyến địch.'),
+  technique(1, 'Thợ săn tiền thưởng (sát thủ)', rare, 'core', 8, .3,
+    'Cận chiến · Khi còn tối đa 40% HP và có hậu tuyến trong 85 đơn vị, dùng Ám Bộ một lần mỗi quân để vượt tuyến. Trong 1 giây địch không thể chọn quân này làm mục tiêu mới. Đòn chính đầu tiên trúng trong 3 giây sau lướt cộng 20% sát thương vũ khí gốc, tối đa +6 trước giáp. Đòn tầm xa có đường bay ưu tiên địch hậu tuyến xa nhất trong tầm. Cùng vị trí thì chọn quân còn tỷ lệ HP cao hơn.'),
   technique(2, 'Bersecker (Cuồng chiến sĩ)', rare, 'core', 8, .3, 'HP hiện tại càng thấp, càng tăng tỷ lệ và sát thương chí mạng, tối đa +35 điểm % và +50% sát thương đòn gốc khi chí mạng.'),
   technique(3, 'Cảm tử quân', rare, 'core', 6, .3, 'Giảm 90% tầm đánh, tối thiểu 18. HP tối đa càng thấp càng tăng tốc đánh, tỷ lệ và lực chí mạng.'),
   technique(4, 'Bậc thầy phi đao', rare, 'core', 7, .3, 'Ném dao hoặc lao ở tầm 104. Sau khi ném, chờ 0,35s rồi đánh tay không 5 sát thương, tầm 24. Thu hồi tự động cho phép ném lại.', 'throwable'),
@@ -55,7 +61,7 @@ export const FULL72_CARDS = Object.freeze([
   technique(16, 'Qủy vương', legend, 'core', 18, .65, 'Kẻ ác. Trong 100 đơn vị, buff sát thương và tốc độ cho đồng minh ác, tăng theo số đồng minh ác. Quân không ác trong vùng mất 10% sát thương.'),
   technique(17, 'Người hùng', legend, 'core', 17, .6, 'Anh hùng. Buff sát thương và tốc độ cho đồng minh gần, mạnh hơn khi có đông đồng minh. Kẻ ác đối phương mất sát thương.'),
   technique(18, 'Thánh nhân', legend, 'core', 21, .75, 'Anh hùng. Không đánh. Buff và hồi 5 HP đồng minh gần mỗi 3s. Có 5% hồi sinh đồng minh vừa ngã trong vùng một lần thành công mỗi Thánh nhân.'),
-  technique(19, 'Vua Pháp Thuật', legend, 'core', 16, .55, 'Hai Yểm phép khác hệ tăng 30% sát thương phép đòn chính. Ba hệ mở đòn lan phép lên địch phụ trong 36 đơn vị.', 'enchantable'),
+  technique(19, 'Vua Pháp Thuật', legend, 'core', 16, .55, 'Từ hai Yểm phép khác hệ, tăng 30% phần sát thương nguyên tố của đòn chính. Ba hệ mở sát thương lan nguyên tố trong 36 đơn vị. Với pháp khí tấn công, sát thương lan tối đa ba địch phụ và chỉ đòn chính có thể gây trạng thái Yểm phép.', 'enchantable'),
   technique(25, 'Tẩm độc', rare, 'weapon', 7, .25, 'Mỗi đòn chính thực sự trúng lính gieo một stack Độc, mất 2 HP thân mỗi giây trong 2 giây. Các stack chạy riêng.'),
   technique(26, 'Thu hồi tự động', rare, 'weapon', 7, .25, 'Lao ném tự quay lại 2,5s sau khi rời tay, khôi phục đòn ném.', 'javelin'),
   technique(27, 'Đẩy lùi', rare, 'weapon', 6, .25, 'Vũ khí đập có 30% đẩy lùi mục tiêu 18 đơn vị làn. Chí mạng bảo đảm kích hoạt trước khi tính kháng.', 'blunt'),
@@ -108,9 +114,9 @@ export function meetsTechniqueRequirement(rule: R3Requirement | undefined, weapo
     case 'javelin': return weapon.id === 'javelin';
     case 'hook': return weapon.id === 'hook_spear';
     case 'magic': return weapon.animationFamily === 'magic';
-    case 'magic-attack': return weapon.id === 'spellbook';
+    case 'magic-attack': return Boolean(weapon.spell);
     case 'physical': return weapon.animationFamily !== 'magic';
-    case 'enchantable': return !['javelin', 'hook_spear', 'spellbook', 'spirit'].includes(weapon.id);
+    case 'enchantable': return canEnchantWeapon(weapon);
     case 'healing': return weapon.id === 'spirit';
     case 'banner': return accessory === 'battle_banner';
     case 'mount': return accessory === 'wolf_mount';

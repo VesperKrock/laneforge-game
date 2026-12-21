@@ -36,6 +36,12 @@ export type Full72State = {
   stunnedUntil?: number;
   stunProtectedUntil?: number;
   poison?: Poison[];
+  shadowStep?: {
+    hiddenUntil?: number;
+    dash?: { targetId: number; finishesAt: number };
+    flanked?: true;
+    strikeUntil?: number;
+  };
 };
 export const factions = (unit: Unit) => activeFactions(unit.r3?.cards ?? []);
 export const factionTechnique = (unit: Unit, stt: number) => hasTechnique(unit, stt)
@@ -147,6 +153,7 @@ function controlResistance(unit: Unit, armorCard: number, accessoryCard: number)
 export function physicalTechniqueDamage(raw: number, target: Unit, now: number) {
   return combatHp(raw * (1 - full72Stats(target, now).defense / 100));
 }
+export const magicTechniqueDamage = (raw: number, magicDefense: number) => combatHp(raw * (1 - magicDefense / 100));
 
 export function buildMainStrike(unit: Unit, target: Unit, now: number, rawOverride?: number, magic = false) {
   const offense = full72Stats(unit, now), defense = full72Stats(target, now);
@@ -157,7 +164,7 @@ export function buildMainStrike(unit: Unit, target: Unit, now: number, rawOverri
   const raw = dodged ? 0 : critical ? combatHp(damage * offense.critDamage) : damage;
   const trueShare = magic ? 0 : (hasTechnique(unit, 37) ? tuning.trueShare : 0) + (hasTechnique(unit, 42) ? tuning.sacrificeTrueShare : 0);
   const trueDamage = combatHp(raw * trueShare);
-  return { dodged, critical, trueDamage, physical: magic ? combatHp(raw * (1 - defense.magicDefense / 100))
+  return { dodged, critical, trueDamage, physical: magic ? magicTechniqueDamage(raw, defense.magicDefense)
     : physicalTechniqueDamage(raw - trueDamage, target, now) };
 }
 
