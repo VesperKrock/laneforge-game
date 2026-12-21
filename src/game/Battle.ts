@@ -541,11 +541,21 @@ export class Battle {
   #techniqueSpawns = { friendly: 0, enemy: 0 };
   #projectiles: Projectile[] = [];
   get projectiles() {
-    return this.#projectiles.filter(({ attack, launched }) => attack.target && launched).map(({ attack, from, launch, arrives }) => ({
-      x: from + (attack.target!.x - from) * Math.min(1, (this.elapsed - launch) / (arrives - launch)),
-      mode: attack.mode,
+    return this.#projectiles.filter(({ attack, launched }) => attack.target && launched)
+      .map(shot => ({ x: this.projectileX(shot), mode: shot.attack.mode }));
+  }
+  private projectileX({ attack, from, launch, arrives }: Projectile) {
+    return from + (attack.target!.x - from) * Math.min(1, (this.elapsed - launch) / (arrives - launch));
+  }
+  // Presentation reads launch cards directly. Legacy snapshots and replay digests keep their published shape.
+  get visualProjectiles() {
+    return this.#projectiles.filter(({ attack, launched }) => attack.target && launched).map(shot => ({
+      x: this.projectileX(shot), direction: shot.attack.unit.side === 'friendly' ? 1 : -1,
+      mode: shot.attack.mode, cards: shot.attack.cards,
     }));
   }
+  #spellSplashes: { unitId: number; x: number }[] = [];
+  get spellSplashes(): readonly Readonly<{ unitId: number; x: number }>[] { return this.#spellSplashes; }
   #full72Round = false;
   #goldLimit: number = DEMO.maxGold;
   get goldLimit() { return this.#goldLimit; }
@@ -575,6 +585,7 @@ export class Battle {
     this.#elementSpawns = { friendly: 0, enemy: 0 };
     this.#techniqueSpawns = { friendly: 0, enemy: 0 };
     this.#projectiles = [];
+    this.#spellSplashes = [];
     this.#full72Round = this.loadout.some((_, slot) => profileCards(this.getCustomProfile(slot))
       .some(card => findSupportCard(card.id)?.kind === 'technique'));
     this.#goldLimit = Math.max(DEMO.maxGold, ...this.loadout.flatMap((_, slot) =>
@@ -610,6 +621,7 @@ export class Battle {
     const dt = Math.min(seconds, MAX_STEP_SECONDS);
     this.elapsed += dt;
     const effects: CardEffect[] = [];
+    if (this.#spellSplashes.length) this.#spellSplashes = [];
     const advanced = this.#full72Round || this.units.some(unit => unit.r3) || this.#projectiles.length > 0;
     for (const side of ['friendly', 'enemy'] as const) {
       this.gold[side] = Math.min(this.#goldLimit, this.gold[side] + DEMO.goldPerSecond * dt);
@@ -813,6 +825,7 @@ export class Battle {
               const distance = Math.abs(other.x - target.x);
               const magic = area && distance <= area.radius
                 ? magicTechniqueDamage(area.damage, full72Stats(other, this.elapsed).magicDefense) : 0;
+              if (magic > 0 && this.#spellSplashes.length < 12) this.#spellSplashes.push({ unitId: other.id, x: other.x });
               damageByTarget.set(other, (damageByTarget.get(other) ?? 0) + magic);
               note(unit, other, magic);
               if (enchantRadius > 0 && distance <= enchantRadius) addElementalHits(unit, other, cards, false, false);

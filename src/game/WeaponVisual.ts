@@ -34,8 +34,8 @@ export type VisualGrip = 'one_hand' | 'two_hand_grip' | 'fixed_two_hand';
 const ELEMENTAL_TINTS = {
   burn: { color: '#ff9b4d', alpha: .12 },
   freeze: { color: '#89dbf1', alpha: .14 },
-  paralysis: { color: '#ffd278', alpha: .47 },
-  curse: { color: '#be91f5', alpha: .46 },
+  paralysis: { color: '#ffd278', alpha: .12 },
+  curse: { color: '#be91f5', alpha: .12 },
   shadow: { color: '#8d78b7', alpha: .78 },
 } as const;
 export type ElementalTint = Exclude<keyof typeof ELEMENTAL_TINTS, 'shadow'>;
@@ -331,7 +331,9 @@ export class WeaponRig {
   effectAnchor() {
     const frame = CHARACTER_VISUALS[this.appearanceId].equipmentAnchors[this.pose!.actor];
     return { x: this.root.x + (this.actor.x + frame.chest[0] * this.actor.scaleX) * this.root.scaleX,
-      y: this.root.y + (this.actor.y + frame.shoulder[1] * this.actor.scaleY) * this.root.scaleY };
+      y: this.root.y + (this.actor.y + frame.shoulder[1] * this.actor.scaleY) * this.root.scaleY,
+      shieldX: this.root.x + this.shield.x * this.root.scaleX, shieldY: this.root.y + this.shield.y * this.root.scaleY,
+      head: this.root.y + (this.actor.y + 5 * this.actor.scaleY) * this.root.scaleY };
   }
 
   ghostPose(): GhostPose {

@@ -7,7 +7,7 @@ import { applyControl, Battle, BATTLE_MODES, cappedResistance, DEFAULT_LOADOUT, 
 import type { BattleMode, CardEffect, Side, Unit, UnitKind } from '../src/game/Battle';
 import { absoluteWard, applyTechniqueStatus, buildMainStrike, droppedWeapon, factions, full72Stats } from '../src/game/Full72Combat';
 import { updateArmyAuras } from '../src/game/Full72Army';
-import { CombatVFX, combatVfxStatus } from '../src/game/CombatVFX';
+import { CombatVFX, combatVfxStatus, legacyVfxCue, projectileElements } from '../src/game/CombatVFX';
 import { ACTIVE_WEAPONS, BUILD_WEAPONS, WEAPON_CATALOG, compileCombatBehavior, SINGLE_TARGET } from '../src/game/WeaponCatalog';
 import { BUILD_ACCESSORIES, CARD_POSITIONS, compileBuild, validateBuild, findSupportCard, profileCards, SOCKET_CAPACITY, socketsOf, SUPPORT_CARDS, ELEMENT_RULES, TEMP_R2A_CORE, TEMP_R2D_ARMORS, TEMP_R2D_ACCESSORIES, TEMP_R3A, TEMP_R3C, TEMP_R3D } from '../src/game/UnitBuild';
 import type { UnitBuild } from '../src/game/UnitBuild';
@@ -1623,6 +1623,78 @@ test('R3.2A VFX consumes live statuses and one-shot batches without writing to b
   expect(sync().find(track => track.id === second.id)).toBeUndefined();
   fight.start();
   expect(sync()).toEqual([]);
+  vfx.destroy();
+});
+
+test('R3.2B reads overlapping control, defense and support from the living unit and expires each independently', () => {
+  for (const side of ['friendly', 'enemy'] as const) {
+    const unit = techniqueDuelist(side, 0, [75], 'estoc', true);
+    Object.assign(unit, { frozenUntil: 7, paralyzedUntil: 7.2, rootedUntil: 7.4, cursedUntil: 7.6, shieldHp: 15 });
+    Object.assign(unit.r3!, { stunnedUntil: 6.8, armorBrokenUntil: 8, magicBrokenUntil: 8.1,
+      blessedUntil: 8.2, temporaryHp: 8, temporaryUntil: 8, mountHp: 5 });
+    expect(combatVfxStatus(unit, 6.7)).toMatchObject({ freeze: true, paralysis: true, root: true, curse: true,
+      stun: true, ward: true, shield: 15, wardHp: 8, armorBreak: true, magicBreak: true, buff: true });
+    expect(combatVfxStatus(unit, 7.2)).toMatchObject({ freeze: false, paralysis: false, stun: false, root: true, curse: true });
+    unit.r3!.aura = { attack: -.08, speed: 0, tempo: 0, crit: 0, critDamage: 0 };
+    expect(combatVfxStatus(unit, 9)).toMatchObject({ ward: false, buff: false, armorBreak: false, magicBreak: false });
+    unit.hp = 0;
+    expect(Object.values(combatVfxStatus(unit, 6.7)).every(value => !value)).toBe(true);
+  }
+});
+
+test('R3.2B consumes only effective typed heals, caps cues per unit and resets reused IDs', () => {
+  const graphics = { setDepth() { return this; }, clear() {}, destroy() {} };
+  const fixture = { add: { graphics: () => graphics } } as unknown as ConstructorParameters<typeof CombatVFX>[0];
+  const vfx = new CombatVFX(fixture);
+  const first = assassin(), second = { ...assassin(), id: 1, sourceSlot: first.sourceSlot };
+  first.hp -= 12;
+  first.cursedUntil = 1;
+  const events: CardEffect[] = [];
+  restoreBodyHp(first, 4, 'light-heal', .1, events);
+  restoreBodyHp(first, 4, 'lifesteal', .1, events);
+  restoreBodyHp(second, 4, 'regeneration', .1, events);
+  expect(events).toHaveLength(2);
+  expect(first.hp).toBeCloseTo(first.maxHp - 12 + 7.2);
+  const sync = (round: number, time: number, cues = events) =>
+    vfx.begin([first, second], { round, time, events: cues }, time, 0, DEMO.width, false, false);
+  sync(1, .1);
+  expect(vfx.inspect().tracks).toMatchObject([{ id: first.id, pulse: { heal: .1 } }]);
+  sync(1, .4, []);
+  expect(vfx.inspect().tracks[0].pulse).toEqual({});
+  first.hp = 0;
+  sync(2, .01);
+  expect(vfx.inspect().tracks).toHaveLength(0);
+  expect(legacyVfxCue('Chí mạng')).toBe('crit');
+  expect(legacyVfxCue('Độc −2')).toBe('poisonTick');
+  expect(legacyVfxCue('Không hồi sinh')).toBeUndefined();
+  vfx.destroy();
+});
+
+test('R3.2B projectile readout preserves travel and neutral splash while encoding only actual enchant cards', () => {
+  const graphics = { setDepth() { return this; }, clear() {}, destroy() {} };
+  const fixture = { add: { graphics: () => graphics } } as unknown as ConstructorParameters<typeof CombatVFX>[0];
+  const vfx = new CombatVFX(fixture);
+  for (const weapon of ['spellbook', 'scepter']) {
+    for (const elements of [[], ['fire_enchant_20'], ['dark_enchant_24', 'fire_enchant_20', 'ice_enchant_21']] as const) {
+      const actor = techniqueDuelist('friendly', 0, [], weapon, false, 'vital_charm', elements);
+      const front = holdLine('shield', 'enemy', 1, 480), rear = holdLine('shield', 'enemy', 2, 500);
+      const fight = arena(actor, front, rear);
+      const render = () => vfx.begin(fight.units, fight.cardEffects, fight.elapsed, 0, DEMO.width, false, false, false, fight.spellSplashes);
+      fight.step(.02);
+      render();
+      expect(fight.visualProjectiles.map(({ x, mode }) => ({ x, mode }))).toEqual(fight.projectiles);
+      expect(projectileElements(fight.visualProjectiles[0].cards)).toBe([0, 1, 19][elements.length === 3 ? 2 : elements.length]);
+      for (let n = 0; n < 16 && fight.projectiles.length; n++) { fight.step(.02); render(); }
+      expect(fight.spellSplashes).toEqual(weapon === 'scepter' ? [{ unitId: rear.id, x: rear.x }] : []);
+      const splashTime = () => vfx.inspect().tracks.find(track => track.id === rear.id)?.pulse.spellSplash;
+      expect(splashTime()).toBe(weapon === 'scepter' ? fight.elapsed : undefined);
+      render();
+      expect(splashTime()).toBe(weapon === 'scepter' ? fight.elapsed : undefined);
+      expect(rear.hp).toBe(weapon === 'scepter' ? 141 : 150);
+      fight.step(.02);
+      expect(fight.spellSplashes).toEqual([]);
+    }
+  }
   vfx.destroy();
 });
 

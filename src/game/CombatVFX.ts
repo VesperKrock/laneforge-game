@@ -1,5 +1,8 @@
 import type Phaser from 'phaser';
-import type { Battle, Unit } from './Battle';
+import type { Battle, CardEffect, Unit } from './Battle';
+import { absoluteWard, factionTechnique, factions, hasTechnique } from './Full72Combat';
+import { TEMP_R3A } from './UnitBuild';
+import type { Element } from './UnitBuild';
 
 const EPSILON = 1e-7;
 const TRAIL_TIME = .42;
@@ -11,32 +14,84 @@ const WARM = 0xff9d48, EMBER = 0xee562f, GOLD = 0xffedaa;
 const FROST = 0x7ee6eb, SILVER = 0xe0fff7;
 const TOXIN = 0xb8dd57, MOSS = 0x587936;
 const VIOLET = 0xb5a0dd, SMOKE = 0x635086;
+const ELECTRIC = 0xf4cc77, CURSE = 0xbf88ca, ROOT = 0xb4ad7f;
+const BARRIER = 0xa7d9f7, WARD = 0xffe8ac;
+const SPELL_ORDER: readonly Element[] = ['fire', 'ice', 'electric', 'light', 'dark'];
+const SPELL_COLORS = { fire: WARM, ice: FROST, electric: ELECTRIC, light: GOLD, dark: CURSE };
+const HEAL_COLORS = { 'light-heal': 0xffefab, 'immediate-heal': 0xc2ffe4, regeneration: 0x91e4c2, lifesteal: 0xd9edba };
+const auraColors = new WeakMap<readonly number[], number>();
 
 export type GhostPose = Readonly<{ texture: string; x: number; y: number; scaleX: number; scaleY: number }>;
 type G = Phaser.GameObjects.Graphics;
 type Status = ReturnType<typeof combatVfxStatus>;
 type Trail = { from: number; to: number; at: number; pose?: GhostPose };
-type Pulse = 'fireHit' | 'burnTick' | 'poisonTick' | 'thaw' | 'strike';
+type Pulse = 'fireHit' | 'burnTick' | 'poisonTick' | 'thaw' | 'strike' | 'surge' | 'crit' | 'resist' | 'revive'
+  | 'push' | 'heal' | 'shieldHit' | 'wardHit' | 'spellSplash' | 'ice' | 'electric' | 'light' | 'dark';
 type Track = {
   unit: Readonly<Unit>; frame: number; x: number; revived: boolean; status: Status;
-  pulse: Partial<Record<Pulse, number>>; pose?: GhostPose; trail?: Trail;
+  pulse: Partial<Record<Pulse, number>>; pose?: GhostPose; trail?: Trail; heal?: keyof typeof HEAL_COLORS;
 };
 
 function live(until: number | undefined, elapsed: number) {
   return until !== undefined && elapsed + EPSILON < until;
 }
 
-export function combatVfxStatus(unit: Readonly<Unit>, elapsed: number) {
-  const shadow = unit.r3?.shadowStep;
-  if (unit.hp <= 0) return { burn: 0, poison: 0, freeze: false, hidden: false, dashing: false };
-  let burn = 0, poison = 0;
-  for (const stack of unit.burn ?? []) if (live(stack.until, elapsed)) burn++;
-  for (const stack of unit.r3?.poison ?? []) if (stack.ticks > 0) poison++;
-  const hidden = live(shadow?.hiddenUntil, elapsed);
-  return { burn, poison, freeze: live(unit.frozenUntil, elapsed), hidden, dashing: hidden && Boolean(shadow?.dash) };
+// Only legacy technique cues need string adaptation. Typed effects stay typed.
+export function legacyVfxCue(label: string): Pulse | undefined {
+  if (label.startsWith('Độc −')) return 'poisonTick';
+  switch (label) {
+    case 'Đột kích': return 'strike';
+    case 'Chí mạng': return 'crit';
+    case 'Hồi sinh': return 'revive';
+    case 'Đẩy lùi': return 'push';
+  }
 }
 
-const visibleStatus = (status: Status) => status.burn > 0 || status.poison > 0 || status.freeze || status.hidden;
+function effectPulse(effect: CardEffect): Pulse | undefined {
+  switch (effect.kind) {
+    case 'burn': return effect.amount > 0 ? 'burnTick' : undefined;
+    case 'elemental-hit': return effect.amount > 0 ? effect.element === 'fire' ? 'fireHit' : effect.element : undefined;
+    case 'paralysis': return 'surge';
+    case 'resistance': return effect.prevented || effect.amount > 0 ? 'resist' : undefined;
+    case 'light-heal': case 'immediate-heal': case 'regeneration': case 'lifesteal':
+      return effect.amount > 0 ? 'heal' : undefined;
+    case 'technique': return legacyVfxCue(effect.label);
+  }
+}
+
+export function projectileElements(cards: Battle['visualProjectiles'][number]['cards']) {
+  let mask = 0;
+  for (const card of cards) if (card.kind === 'enchant') mask |= 1 << SPELL_ORDER.indexOf(card.definition.element);
+  return mask;
+}
+
+export function combatVfxStatus(unit: Readonly<Unit>, elapsed: number) {
+  const state = unit.r3;
+  const shadow = unit.r3?.shadowStep;
+  const alive = unit.hp > 0;
+  let burn = 0, poison = 0;
+  if (alive && unit.burn) for (const stack of unit.burn) if (live(stack.until, elapsed)) burn++;
+  if (alive && state?.poison) for (const stack of state.poison) if (stack.ticks > 0) poison++;
+  const hidden = alive && live(shadow?.hiddenUntil, elapsed);
+  const aura = state?.aura;
+  const age = elapsed - (state?.bornAt ?? elapsed);
+  const source = alive && Boolean(state?.cards.length) && (
+    (hasTechnique(unit, 7) && age >= 2 && (age - 2) % 9 < 4)
+    || (hasTechnique(unit, 68) && age >= 2 && (age - 2) % 8 < 3)
+    || hasTechnique(unit, 14) || factionTechnique(unit, 16) || factionTechnique(unit, 17) || factionTechnique(unit, 18)
+    || (state?.pulses?.[73] ?? 0) > elapsed && factionTechnique(unit, 73)
+    || (state?.pulses?.[74] ?? 0) > elapsed && factionTechnique(unit, 74));
+  return { burn, poison, freeze: alive && live(unit.frozenUntil, elapsed), hidden, dashing: hidden && Boolean(shadow?.dash),
+    paralysis: alive && live(unit.paralyzedUntil, elapsed), stun: alive && live(state?.stunnedUntil, elapsed),
+    root: alive && live(unit.rootedUntil, elapsed), curse: alive && live(unit.cursedUntil, elapsed),
+    shield: alive ? unit.shieldHp ?? 0 : 0, wardHp: alive ? state?.temporaryHp ?? 0 : 0, ward: alive && absoluteWard(unit, elapsed),
+    armorBreak: alive && live(state?.armorBrokenUntil, elapsed), magicBreak: alive && live(state?.magicBrokenUntil, elapsed),
+    source, buff: alive && (live(state?.blessing?.until, elapsed) || live(state?.blessedUntil, elapsed)
+      || Boolean(aura && (aura.attack > 0 || aura.speed > 0 || aura.tempo > 0 || aura.crit > 0 || aura.critDamage > 0))) };
+}
+
+const visibleStatus = (s: Status) => s.burn || s.poison || s.freeze || s.hidden || s.paralysis || s.stun || s.root
+  || s.curse || s.shield || s.wardHp || s.ward || s.armorBreak || s.magicBreak || s.source || s.buff;
 const clamp01 = (value: number) => Math.max(0, Math.min(value, 1));
 
 function flame(g: G, x: number, y: number, scale: number, lean: number, alpha: number) {
@@ -61,6 +116,22 @@ function bubble(g: G, x: number, y: number, size: number, alpha: number) {
   g.fillStyle(0xecf79b, alpha).fillCircle(x - size * .32, y - size * .35, Math.max(.58, size * .25));
 }
 
+function lozenge(g: G, x: number, y: number, size: number, color: number, alpha: number) {
+  g.fillStyle(color, alpha).fillTriangle(x - size, y, x, y - size * 1.35, x + size, y)
+    .fillTriangle(x - size, y, x + size, y, x, y + size * 1.35);
+}
+
+function auraInk(unit: Readonly<Unit>) {
+  const cards = unit.r3?.cards;
+  if (!cards?.length) return 0x8ad4ba;
+  const previous = auraColors.get(cards);
+  if (previous !== undefined) return previous;
+  const faction = factions(unit);
+  const color = faction.hero ? 0xe2c38c : faction.evil ? 0xc19ab2 : 0x8ad4ba;
+  auraColors.set(cards, color);
+  return color;
+}
+
 /** Presentation only. Units and batches are observed, never written. */
 export class CombatVFX {
   private readonly ink: G;
@@ -75,13 +146,18 @@ export class CombatVFX {
   private reduced = false;
   private compact = false;
   private dense = false;
+  private splashes?: Battle['spellSplashes'];
+  private readonly waves = new Map<number, { x: number; time: number }>();
+  private impacts = 0;
+  private readonly auraBands = { friendly: new Set<number>(), enemy: new Set<number>() };
+  private readonly revivedInBatch = new Set<number>();
 
   constructor(private readonly scene: Phaser.Scene) {
     this.ink = scene.add.graphics().setDepth(1);
   }
 
   begin(units: readonly Readonly<Unit>[], batch: Battle['cardEffects'], elapsed: number,
-    left: number, right: number, reduced: boolean, mobile: boolean) {
+    left: number, right: number, reduced: boolean, mobile: boolean, overview = false, splashes?: Battle['spellSplashes']) {
     if (this.seen?.round !== batch.round || elapsed + EPSILON < this.elapsed) this.reset();
     this.elapsed = elapsed;
     this.frame++;
@@ -90,19 +166,27 @@ export class CombatVFX {
     this.right = right + 55;
     this.reduced = reduced;
     this.dense = units.length >= 12;
-    this.compact = mobile || this.dense;
+    this.compact = mobile || this.dense || overview;
+    this.impacts = this.dense ? 8 : this.compact ? 12 : 24;
+    this.auraBands.friendly.clear();
+    this.auraBands.enemy.clear();
+    this.revivedInBatch.clear();
     this.ink.clear();
 
     for (const unit of units) {
       const existing = this.tracks.get(unit.id);
       if (unit.hp <= 0) continue;
       const shadow = unit.r3?.shadowStep;
-      if (!existing && !unit.burn?.length && !unit.r3?.poison?.length && !live(unit.frozenUntil, elapsed)
-        && !live(shadow?.hiddenUntil, elapsed)) continue;
+      if (!existing && !unit.burn && !unit.r3 && !unit.shieldHp && unit.frozenUntil === undefined
+        && unit.paralyzedUntil === undefined && unit.rootedUntil === undefined && unit.cursedUntil === undefined) continue;
       const status = combatVfxStatus(unit, elapsed);
+      if (!existing && !visibleStatus(status)) continue;
       const revived = Boolean(unit.r3?.revived);
-      const track: Track = existing?.unit === unit && existing.revived === revived ? existing
+      const sameLife = existing?.unit === unit && existing.revived === revived;
+      const track: Track = sameLife ? existing
         : { unit, x: unit.x, frame: this.frame, status, revived, pulse: {} };
+      if (sameLife && track.status.shield > status.shield) track.pulse.shieldHit = elapsed;
+      if (sameLife && track.status.wardHp > status.wardHp && live(unit.r3?.temporaryUntil, elapsed)) track.pulse.wardHit = elapsed;
       if (track.status.freeze && !status.freeze) track.pulse.thaw = elapsed;
       if (track.status.dashing && !status.dashing && shadow?.flanked && Math.abs(track.x - unit.x) > EPSILON) {
         track.trail = { from: track.x, to: unit.x, at: elapsed, pose: track.pose };
@@ -110,7 +194,7 @@ export class CombatVFX {
       if (track.trail && elapsed - track.trail.at >= TRAIL_TIME) delete track.trail;
       for (const key in track.pulse) {
         const pulse = key as Pulse;
-        if (elapsed - track.pulse[pulse]! >= (pulse === 'thaw' ? SHATTER_TIME : PULSE_TIME)) delete track.pulse[pulse];
+        if (elapsed - track.pulse[pulse]! >= (pulse === 'thaw' || pulse === 'revive' ? SHATTER_TIME : PULSE_TIME)) delete track.pulse[pulse];
       }
       track.status = status;
       track.x = unit.x;
@@ -119,27 +203,42 @@ export class CombatVFX {
     }
     if (batch !== this.seen && batch.time <= elapsed + EPSILON && elapsed - batch.time < PULSE_TIME) {
       for (const effect of batch.events) {
-        const kind = effect.kind === 'burn' && effect.amount > 0 ? 'burnTick'
-          : effect.kind === 'elemental-hit' && effect.element === 'fire' && effect.amount > 0 ? 'fireHit'
-            : effect.kind === 'technique' && effect.label.startsWith('Độc −') ? 'poisonTick'
-              : effect.kind === 'technique' && effect.label === 'Đột kích' ? 'strike' : undefined;
-        if (!kind || batch.events.some(candidate => candidate.unitId === effect.unitId
-          && candidate.kind === 'technique' && candidate.label === 'Hồi sinh')) continue;
-        let track = this.tracks.get(effect.unitId);
-        if (!track || track.frame !== this.frame) {
-          const unit = units.find(unit => unit.id === effect.unitId && unit.hp > 0);
-          if (!unit) continue;
-          track = { unit, frame: this.frame, status: combatVfxStatus(unit, elapsed), x: unit.x,
-            revived: Boolean(unit.r3?.revived), pulse: {} };
-          this.tracks.set(unit.id, track);
-        }
+        if (effect.kind === 'technique' && legacyVfxCue(effect.label) === 'revive') this.revivedInBatch.add(effect.unitId);
+      }
+      for (const effect of batch.events) {
+        if (effect.kind === 'shockwave' && effect.secondaryCount > 0 && this.waves.size < 12)
+          this.waves.set(effect.targetId, { x: effect.x, time: batch.time });
+        const kind = effectPulse(effect);
+        if (!kind || kind !== 'revive' && this.revivedInBatch.has(effect.unitId)) continue;
+        const track = this.trackFor(units, effect.unitId);
+        if (!track || kind === 'revive' && !track.revived) continue;
+        if (effect.kind in HEAL_COLORS && track.pulse.heal !== batch.time) track.heal = effect.kind as keyof typeof HEAL_COLORS;
         track.pulse[kind] = batch.time;
       }
     }
+    if (splashes?.length && splashes !== this.splashes) for (const { unitId } of splashes) {
+      if (this.revivedInBatch.has(unitId)) continue;
+      const track = this.trackFor(units, unitId);
+      if (track) track.pulse.spellSplash = elapsed;
+    }
+    // Battle can fill an empty list on a later step. Remember it only after consuming a hit.
+    this.splashes = splashes?.length ? splashes : undefined;
+    for (const [id, wave] of this.waves) if (elapsed - wave.time >= PULSE_TIME) this.waves.delete(id);
     this.seen = batch;
     for (const [id, track] of this.tracks) {
       if (track.frame !== this.frame || (!visibleStatus(track.status) && !track.trail && !Object.keys(track.pulse).length)) this.tracks.delete(id);
     }
+  }
+
+  private trackFor(units: readonly Readonly<Unit>[], id: number) {
+    const track = this.tracks.get(id);
+    if (track?.frame === this.frame) return track;
+    const unit = units.find(candidate => candidate.id === id && candidate.hp > 0);
+    if (!unit) return;
+    const next: Track = { unit, frame: this.frame, status: combatVfxStatus(unit, this.elapsed),
+      x: unit.x, revived: Boolean(unit.r3?.revived), pulse: {} };
+    this.tracks.set(id, next);
+    return next;
   }
 
   actorAlpha(id: number) { return this.tracks.get(id)?.status.hidden ? .78 : 1; }
@@ -151,6 +250,7 @@ export class CombatVFX {
     const track = this.tracks.get(unit.id);
     if (!track || unit.x < this.left || unit.x > this.right) return;
     const { x } = unit, { burn, freeze, poison, hidden, dashing } = track.status;
+    const { root, ward, wardHp, source, buff } = track.status;
     if (hidden) {
       g.fillStyle(0x392a54, .55).fillEllipse(x, y + 1, dashing ? 38 : 30, 8);
       g.lineStyle(1.2, SMOKE, .75).lineBetween(x - 15, y + 3, x - 5, y + 4).lineBetween(x + 5, y + 4, x + 15, y + 3);
@@ -162,10 +262,32 @@ export class CombatVFX {
     const back = unit.side === 'friendly' ? -1 : 1;
     if (burn) g.lineStyle(1.2, WARM, .66).lineBetween(x + back * 15, y - 1, x + back * 11, y + 2);
     if (poison) g.lineStyle(1.2, TOXIN, .65).lineBetween(x - back * 15, y - 1, x - back * 10, y + 2);
+    if (source) {
+      const band = Math.floor(x / 25), bands = this.auraBands[unit.side], color = auraInk(unit);
+      if (this.dense && bands.has(band)) lozenge(g, x, y + 7, 1.6, color, .75);
+      else {
+        if (this.dense) bands.add(band);
+        const radius = this.dense ? 11 : 19;
+        g.lineStyle(1.2, color, .65).beginPath().moveTo(x - radius, y + 4)
+          .lineTo(x - radius * .63, y + 8).lineTo(x + radius * .63, y + 8).lineTo(x + radius, y + 4).strokePath();
+      }
+    } else if (buff) lozenge(g, x + back * 10, y + 7, 1.8, auraInk(unit), .86);
+    if (wardHp) {
+      g.lineStyle(1.25, ELECTRIC, .78).lineBetween(x - 12, y - 4, x - 5, y - 5).lineBetween(x + 5, y - 5, x + 12, y - 4);
+    }
+    if (root) {
+      g.lineStyle(1.4, ROOT, .95).beginPath().moveTo(x - 13, y - 3).lineTo(x - 8, y + 3).lineTo(x, y + 5)
+        .lineTo(x + 8, y + 3).lineTo(x + 13, y - 3).strokePath();
+      g.fillStyle(0xd6ce9b, .82).fillRect(x - 7, y + 1, 3, 3).fillRect(x + 4, y + 1, 3, 3);
+    }
+    if (ward) {
+      lozenge(g, x, y + 5, 3.2, WARD, .92);
+      g.lineStyle(1, WARD, .64).lineBetween(x - 8, y + 5, x - 5, y + 5).lineBetween(x + 5, y + 5, x + 8, y + 5);
+    }
     if (track.trail && !this.reduced) this.paintTrail(g, track.trail, y);
   }
 
-  body(unit: Readonly<Unit>, x: number, shoulder: number, feet: number) {
+  body(unit: Readonly<Unit>, x: number, shoulder: number, feet: number, shieldX = x, shieldY = shoulder + 12, head = feet - 41) {
     const track = this.tracks.get(unit.id);
     if (!track || unit.x < this.left || unit.x > this.right) return;
     const { burn, poison, freeze, hidden, dashing } = track.status;
@@ -222,6 +344,126 @@ export class CombatVFX {
     const landing = track.trail ? clamp01(1 - (this.elapsed - track.trail.at) / .15) : 0;
     arc(VIOLET, landing, x + back * 11, feet - 6, back);
     arc(0xe4d5ff, pulse('strike'), x - back * 12, shoulder + 12, -back);
+
+    const { paralysis, stun, curse, shield, ward, armorBreak, magicBreak } = track.status;
+    if (paralysis) {
+      const px = x + back * (burn ? 24 : 17), py = shoulder - 5;
+      g.lineStyle(1.75, ELECTRIC, .92).beginPath().moveTo(px + back * 3, py - 6)
+        .lineTo(px - back * 2, py).lineTo(px + back * 3, py).lineTo(px - back, py + 6).strokePath();
+      if (!this.compact && !this.reduced && !freeze)
+        g.lineStyle(1, 0xa3b7ee, .64).lineBetween(px + back * 6, py - 2, px + back * 7, py + 2);
+    }
+    if (stun) {
+      const px = x + (this.reduced ? 0 : breathe * 2), py = head - 6;
+      lozenge(g, px, py, 2.9, GOLD, .95);
+      g.lineStyle(1.2, ELECTRIC, .9).lineBetween(px - 8, py + 1, px - 6, py + 3)
+        .lineBetween(px + 6, py + 3, px + 8, py + 1);
+    }
+    if (curse) {
+      const px = x + back * (burn ? 23 : 17), py = feet - 4;
+      g.lineStyle(1.4, CURSE, .88).beginPath().moveTo(px - 4, py - 3).lineTo(px, py + 2).lineTo(px + 4, py - 3).strokePath();
+      if (!this.dense) g.lineStyle(1, SMOKE, .86).lineBetween(px - 2, py - 5, px + 2, py - 5);
+    }
+    if (shield || pulse('shieldHit') > 0) {
+      const fade = pulse('shieldHit');
+      const px = shieldX + back * 8;
+      g.lineStyle(1.45, fade > 0 ? SILVER : BARRIER, shield ? .74 : fade).beginPath()
+        .moveTo(px - back * 3, shieldY - 7).lineTo(px, shieldY - 4).lineTo(px, shieldY + 3)
+        .lineTo(px - back * 3, shieldY + 7).strokePath();
+    }
+    if (ward) {
+      const px = x - back * 15;
+      g.lineStyle(1, WARD, .53).lineBetween(px, shoulder - 5, px - back * 3, shoulder - 2)
+        .lineBetween(px - back * 3, shoulder + 1, px, shoulder + 4);
+    }
+    if (armorBreak) {
+      const px = x - back * 16, py = feet + 1;
+      g.lineStyle(1.5, 0xd9a681, .90).beginPath().moveTo(px - 3, py - 3).lineTo(px + 1, py - 1)
+        .lineTo(px - 1, py + 1).lineTo(px + 3, py + 3).strokePath();
+    }
+    if (magicBreak) {
+      const px = x - back * 18, py = feet - 8;
+      g.lineStyle(1.35, 0xb8b0ec, .91).lineBetween(px, py - 4, px - 3, py).lineBetween(px - 3, py, px, py + 3)
+        .lineBetween(px + 2, py + 2, px + 4, py - 1);
+    }
+    this.paintImpulses(track, x, shoulder, feet, back, pulse);
+  }
+
+  private paintImpulses(track: Track, x: number, shoulder: number, feet: number, back: number, pulse: (kind: Pulse, duration?: number) => number) {
+    if (!this.impacts || Object.keys(track.pulse).length === 0) return;
+    this.impacts--;
+    const g = this.ink;
+    const heal = pulse('heal');
+    if (heal && track.heal) {
+      const y = feet - 17 - (this.reduced ? 5 : (1 - heal) * 17);
+      const color = HEAL_COLORS[track.heal];
+      lozenge(g, x + back * 12, y, 2.25, color, .5 + heal * .5);
+      if (!this.compact && !this.reduced) lozenge(g, x + back * 18, y - 6, 1.25, color, heal);
+    }
+    const revive = pulse('revive', SHATTER_TIME);
+    if (revive) {
+      const y = feet - 8 - (this.reduced ? 7 : 22 * (1 - revive));
+      g.lineStyle(1.5, WARD, revive).lineBetween(x - 11, y, x - 11, y - 14)
+        .lineBetween(x + 11, y + 3, x + 11, y - 8);
+      lozenge(g, x, feet + 3, 3.2, WARD, revive);
+    }
+    const crit = pulse('crit');
+    if (crit) {
+      const px = x - back * 11, y = shoulder + 14;
+      g.lineStyle(2, 0xffe8c3, .88 * crit).lineBetween(px, y, px - back * 12, y - 9);
+      if (!this.reduced && !this.dense) g.lineStyle(1, 0xffba7d, crit * .8).lineBetween(px - back * 3, y + 3, px - back * 13, y - 4);
+    }
+    const push = pulse('push');
+    if (push) {
+      const px = x + back * 16, y = feet - 7;
+      g.lineStyle(1.55, 0xe7ceb0, push).beginPath().moveTo(px - back * 3, y - 4)
+        .lineTo(px + back * 3, y).lineTo(px - back * 3, y + 3).strokePath();
+    }
+    const resist = pulse('resist');
+    if (resist) lozenge(g, x - back * 21, shoulder + 5, 2.6, BARRIER, resist);
+    const absorb = pulse('wardHit'), splash = pulse('spellSplash');
+    if (absorb || splash) {
+      g.lineStyle(1.35, absorb ? ELECTRIC : 0xdcd2bc, Math.max(absorb, splash))
+        .lineBetween(x - 11, feet - 1, x - 17, feet - 4).lineBetween(x + 11, feet - 1, x + 17, feet - 4);
+    }
+    let count = 0;
+    for (const element of SPELL_ORDER) {
+      if (element === 'fire') continue; // R3.2A already owns the amber hit.
+      const power = Math.max(pulse(element), element === 'electric' ? pulse('surge') : 0);
+      if (!power) continue;
+      lozenge(g, x - back * (19 + count * 4), shoulder + 9 + count * 5, 1.8, SPELL_COLORS[element], .9 * power);
+      if (++count === (this.compact ? 1 : 2)) break;
+    }
+  }
+
+  ground(g: G) {
+    for (const { x, time } of this.waves.values()) {
+      if (x < this.left || x > this.right) continue;
+      const fade = clamp01(1 - (this.elapsed - time) / PULSE_TIME);
+      const width = this.reduced ? 40 : 16 + (1 - fade) * (TEMP_R3A.splash.radius * 2 - 16);
+      g.lineStyle(1.55, 0xe7c18a, fade * .76).strokeEllipse(x, 281, width, 6);
+    }
+  }
+
+  projectile(g: G, shot: Battle['visualProjectiles'][number], y: number) {
+    const { x, mode, direction } = shot;
+    if (x < this.left || x > this.right) return;
+    const mask = mode === 'heal' ? 0 : projectileElements(shot.cards);
+    const neutral = mode === 'heal' ? 0xa7dfc1 : 0xdbd9d1;
+    let hue = neutral, count = 0;
+    for (let i = 0; i < SPELL_ORDER.length; i++) if (mask & (1 << i)) {
+      if (count === 0) hue = SPELL_COLORS[SPELL_ORDER[i]];
+      else if (count <= (this.compact ? 1 : 2)) g.fillStyle(SPELL_COLORS[SPELL_ORDER[i]], .87)
+        .fillRect(x - direction * (6 + count * 3), y + (count === 1 ? -3 : 2), 2, 2);
+      if (++count === 3) break;
+    }
+    if (!this.reduced) g.lineStyle(1.4, hue, .5).lineBetween(x - direction * 3, y, x - direction * 12, y);
+    if (mode === 'magic' || mode === 'heal') {
+      lozenge(g, x, y, mode === 'heal' ? 3 : 4.3, hue, .95);
+      g.fillStyle(0xfaf6e7, .95).fillRect(x - 1, y - 1, 2, 2);
+    } else {
+      g.fillStyle(mask ? hue : 0xf1d196, .96).fillTriangle(x + direction * 8, y, x - direction * 6, y - 2, x - direction * 3, y + 2);
+    }
   }
 
   private paintTrail(g: G, trail: Trail, feet: number) {
@@ -259,6 +501,8 @@ export class CombatVFX {
 
   private reset() {
     this.tracks.clear();
+    this.waves.clear();
+    this.splashes = undefined;
     this.seen = undefined;
     for (const ghost of this.ghosts) ghost.setVisible(false);
   }

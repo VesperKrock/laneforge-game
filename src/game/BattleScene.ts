@@ -4,7 +4,7 @@ import type { CardEffect, Unit, UnitKind } from './Battle';
 import type { AppearanceId } from './Appearance';
 import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig, visualPose } from './WeaponVisual';
 import type { ElementalTint, VisualGrip } from './WeaponVisual';
-import { ELEMENT_LABEL, TEMP_R3A } from './UnitBuild';
+import { ELEMENT_LABEL } from './UnitBuild';
 import { droppedWeapon } from './Full72Combat';
 import { CombatVFX } from './CombatVFX';
 
@@ -26,10 +26,6 @@ const ELEMENT_CUE = {
   electric: { text: '#ffdf94', line: 0xf5c36b },
   light: { text: '#fff0ad', line: 0xffdc83 },
   dark: { text: '#ddc4ff', line: 0xbe91f5 },
-} as const;
-const FALLBACK_TINT = {
-  paralysis: { body: 0xd9b56b, head: 0xffe1a2 },
-  curse: { body: 0xa68bc8, head: 0xe2caef },
 } as const;
 const TIMED_STATUS_LABEL = { freeze: 'Đóng băng', paralysis: 'Tê liệt', curse: 'Nguyền rủa' } as const;
 
@@ -126,7 +122,7 @@ export class BattleScene extends Phaser.Scene {
 
   private poseTime(unit: Unit): number {
     const now = this.battle.elapsed;
-    const until = Math.max(unit.frozenUntil ?? now, unit.paralyzedUntil ?? now);
+    const until = Math.max(unit.frozenUntil ?? now, unit.paralyzedUntil ?? now, unit.r3?.stunnedUntil ?? now);
     const clock = this.poseClocks.get(unit.id);
     if (!clock) {
       if (until > now) this.poseClocks.set(unit.id, { time: now, sampledAt: now, pausedUntil: until });
@@ -145,7 +141,8 @@ export class BattleScene extends Phaser.Scene {
     hud.clear();
     const { left, zoom } = this.viewport;
     this.vfx.begin(this.battle.units, this.battle.cardEffects, this.battle.elapsed,
-      left, left + this.scale.width / zoom, this.reducedMotion.matches, this.scale.width < 700);
+      left, left + this.scale.width / zoom, this.reducedMotion.matches, this.scale.width < 700,
+      this.view === 'overview', this.battle.spellSplashes);
     g.fillStyle(0x0c191e).fillRect(0, 0, DEMO.width, DEMO.height);
     g.fillStyle(0x13262a).fillTriangle(120, 245, 370, 75, 620, 245);
     g.fillStyle(0x102126).fillTriangle(420, 245, 685, 110, 950, 245);
@@ -157,11 +154,8 @@ export class BattleScene extends Phaser.Scene {
     g.lineStyle(2, 0x87977c, 0.28).lineBetween(480, 224, 480, 300);
     this.base(DEMO.playerBaseX, 0x69ceb5, this.battle.playerHp / DEMO.baseHp);
     this.base(DEMO.enemyBaseX, 0xe88a72, this.battle.enemyHp / DEMO.baseHp);
-    for (const shot of this.battle.projectiles) {
-      hud.fillStyle(shot.mode === 'heal' ? 0xa2f8c5 : shot.mode === 'magic' ? 0xcb9cff : 0xf1d196);
-      if (shot.mode === 'magic' || shot.mode === 'heal') hud.fillCircle(shot.x, 240, 5);
-      else hud.fillEllipse(shot.x, 240, 18, 4);
-    }
+    for (const shot of this.battle.visualProjectiles) this.vfx.projectile(hud, shot, 240);
+    this.vfx.ground(g);
     for (const unit of this.battle.units) {
       g.fillStyle(0x060e10, 0.5).fillEllipse(unit.x, 280, 30, 8);
       this.vfx.feet(g, unit, 280 + DRAW_Y[unit.kind]);
@@ -189,9 +183,6 @@ export class BattleScene extends Phaser.Scene {
       const holding = !droppedWeapon(unit, this.battle.elapsed);
       if (unit.r3?.mounted) g.lineStyle(2, 0xd6bf80, .8).strokeEllipse(unit.x, 277, 36, 11);
       if (unit.r3?.summonKind) g.fillStyle(0xe1ca80).fillTriangle(unit.x - 4, 253, unit.x + 4, 253, unit.x, 247);
-      if ((unit.r3?.temporaryHp ?? 0) > 0) g.lineStyle(1, 0xeed78e, .7).strokeCircle(unit.x, 261 + bob, 20);
-      if (status !== 'freeze' && (unit.r3?.stunnedUntil ?? 0) > this.battle.elapsed)
-        g.fillStyle(0xf0d784).fillCircle(unit.x, 249 + bob, 3);
       if (visualIds.has(unit.id)) {
         const visual = unit.profile ?? PRESET_VISUALS[unit.kind];
         const { weaponId, gripMode } = visual;
@@ -215,10 +206,9 @@ export class BattleScene extends Phaser.Scene {
         if (this.vfx.needsPose(unit.id)) this.vfx.rememberPose(unit.id, rig.ghostPose());
         if (this.vfx.has(unit.id)) {
           const anchor = rig.effectAnchor();
-          this.vfx.body(unit, anchor.x, anchor.y, 280 + offset);
+          this.vfx.body(unit, anchor.x, anchor.y, 280 + offset, anchor.shieldX, anchor.shieldY, anchor.head);
         }
       } else if (unit.profile) {
-        const tint = status === 'paralysis' || status === 'curse' ? FALLBACK_TINT[status] : undefined;
         const bodyColor = unit.flash > 0 ? 0xffefc6 : color;
         const opacity = this.vfx.actorAlpha(unit.id);
         g.lineStyle(2, color).strokeEllipse(unit.x, 282 + offset, 30, 8);
@@ -226,8 +216,8 @@ export class BattleScene extends Phaser.Scene {
           g.fillStyle(0x94eaf3, .72).fillRoundedRect(unit.x - 11, 245 + bob, 22, 32, 4)
             .fillCircle(unit.x, 239 + bob, 8.2);
         }
-        g.fillStyle(tint?.body ?? bodyColor, opacity).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
-        g.fillStyle(tint?.head ?? 0xe9f3dd, opacity).fillCircle(unit.x, 239 + bob, 7);
+        g.fillStyle(bodyColor, opacity).fillRoundedRect(unit.x - 10, 246 + bob, 20, 30, 3);
+        g.fillStyle(0xe9f3dd, opacity).fillCircle(unit.x, 239 + bob, 7);
         const family = unit.profile.family;
         const reach = unit.flash > 0 ? unit.attackRange : Math.min(unit.attackRange, 24);
         const tipX = unit.x + direction * reach;
@@ -239,7 +229,7 @@ export class BattleScene extends Phaser.Scene {
           if (family === 'polearm') g.fillStyle(0xf8dfaa).fillTriangle(tipX, 253 + bob, tipX - direction * 8, 249 + bob, tipX - direction * 8, 257 + bob);
         }
         if ((unit.shieldHp ?? 0) > 0) g.fillStyle(0x94cbee).fillRoundedRect(unit.x - direction * 13 - 5, 248 + bob, 10, 23, 3);
-        this.vfx.body(unit, unit.x, 249 + bob, 280 + offset);
+        this.vfx.body(unit, unit.x, 249 + bob, 280 + offset, unit.x - direction * 13, 260 + bob, 232 + bob);
       }
       if (!unit.profile && unit.kind === 'hammer' && unit.flash > 0) {
         g.lineStyle(2, color, 0.6).strokeCircle(unit.x + direction * unit.attackRange, 261 + offset, 14);
@@ -353,9 +343,6 @@ export class BattleScene extends Phaser.Scene {
       if (screenX < 0 || screenX > width) continue;
       const alpha = this.reducedMotion.matches ? 1 : Math.min(1, leftMs / 220);
       const g = this.cardDrawing ??= this.add.graphics().setDepth(1);
-      if (effect.kind === 'shockwave') {
-        g.lineStyle(2.5 / zoom, 0xffda8a, .9 * alpha).strokeEllipse(anchorX, 281, TEMP_R3A.splash.radius * 2, 17);
-      }
       const x = Phaser.Math.Clamp(screenX + (unit ? (effect.side === 'friendly' ? -23 : 23) : 0),
         cue.text.width / 2 + 4, width - cue.text.width / 2 - 4);
       const rect = { x: x - cue.text.width / 2, y: 0, width: cue.text.width, height: cue.text.height + (unit ? 6 : 0) };
@@ -371,12 +358,6 @@ export class BattleScene extends Phaser.Scene {
       cue.text.setPosition(lx, ly).setScale(1 / zoom).setAlpha(alpha).setVisible(true);
       const color = 'element' in effect ? ELEMENT_CUE[effect.element].line
         : effect.kind === 'light-heal' ? ELEMENT_CUE.light.line : unit ? 0xa6f8d6 : 0xffda8a;
-      if ('element' in effect && effect.kind !== 'resistance') {
-        g.lineStyle(2 / zoom, color, .85 * alpha).strokeEllipse(anchorX, 281, 26, 9);
-      }
-      if (effect.kind === 'light-heal' && unit) {
-        g.lineStyle(2 / zoom, color, .7 * alpha).strokeEllipse(anchorX, 280 + DRAW_Y[unit.kind], 28, 9);
-      }
       g.lineStyle(1 / zoom, color, .6 * alpha).lineBetween(lx, ly, anchorX, unit ? 268 + DRAW_Y[unit.kind] : 289);
       if (unit) {
         const barX = left + rect.x / zoom, barY = ly + cue.text.height / zoom;
