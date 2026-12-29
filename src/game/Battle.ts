@@ -26,6 +26,7 @@ export const DEMO = Object.freeze({
 
 export const TEMP_R1C = Object.freeze({ botDecisionSeconds: 0.75 });
 export const TRAINING_BOT_DECISION_SECONDS = 4.5;
+export const TEMP_R4F = Object.freeze({ capacityPerLevel: 50, upgradeCosts: Object.freeze([40, 60, 80]) });
 export const TEMP_R2BAL1 = Object.freeze({ shieldReductionPercent: 15, brokenShieldSpeedBonus: 8 });
 // 30 = Spear range 58 - melee range 28: support can still reach a stopped frontline.
 export const TEMP_R1D = Object.freeze({ supportOffset: 30, nearbyMelee: 96, retreatSpeed: 48, kiteDistance: 52,
@@ -564,8 +565,48 @@ export class Battle {
   #spellSplashes: { unitId: number; x: number }[] = [];
   get spellSplashes(): readonly Readonly<{ unitId: number; x: number }>[] { return this.#spellSplashes; }
   #full72Round = false;
-  #goldLimit: number = DEMO.maxGold;
-  get goldLimit() { return this.#goldLimit; }
+  #baseGoldLimit: number = DEMO.maxGold;
+  #storageLevel: Record<Side, number> = { friendly: 0, enemy: 0 };
+
+  private calculateBaseGoldLimit(): number {
+    return Math.max(DEMO.maxGold, ...this.loadout.flatMap((_, slot) =>
+      [this.getSideSlotProfile('friendly', slot).cost, this.getSideSlotProfile('enemy', slot).cost]));
+  }
+
+  get baseGoldLimit(): number {
+    return this.phase === 'ready' ? this.calculateBaseGoldLimit() : this.#baseGoldLimit;
+  }
+
+  // Legacy callers read the common level-zero limit. Use getGoldLimit for a side's balance.
+  get goldLimit(): number { return this.baseGoldLimit; }
+
+  getStorageLevel(side: Side): number {
+    if (side !== 'friendly' && side !== 'enemy') throw new RangeError('Expected a battle side');
+    return this.#storageLevel[side];
+  }
+
+  getGoldLimit(side: Side): number {
+    return this.baseGoldLimit + this.getStorageLevel(side) * TEMP_R4F.capacityPerLevel;
+  }
+
+  getStorageUpgradeCost(side: Side): number | undefined {
+    return TEMP_R4F.upgradeCosts[this.getStorageLevel(side)];
+  }
+
+  canUpgradeStorage(side: Side): boolean {
+    if (this.phase !== 'running' || (side !== 'friendly' && side !== 'enemy')) return false;
+    const cost = this.getStorageUpgradeCost(side);
+    return cost !== undefined && Number.isFinite(this.gold[side]) && this.gold[side] >= cost;
+  }
+
+  upgradeStorage(side: Side): boolean {
+    if (!this.canUpgradeStorage(side)) return false;
+    const cost = this.getStorageUpgradeCost(side)!;
+    this.gold[side] -= cost;
+    const level = ++this.#storageLevel[side];
+    this.event = `${side === 'friendly' ? 'Player' : 'Bot'}: Kho Vàng cấp ${level} · trừ ${cost} Vàng.`;
+    return true;
+  }
   // Rendering can look up the slot without adding cosmetic fields to combat snapshots.
   #summonSlots = new WeakMap<Unit, number>();
   getSummonSlot(unit: Unit): number | undefined { return this.#summonSlots.get(unit); }
@@ -582,6 +623,7 @@ export class Battle {
     this.#cardEffects = Object.freeze({ round: this.#cardEffects.round + 1, time: 0, events: NO_CARD_EFFECTS });
     this.phase = 'running';
     this.gold = { friendly: DEMO.initialGold, enemy: DEMO.initialGold };
+    this.#storageLevel = { friendly: 0, enemy: 0 };
     this.cooldowns = { friendly: DEFAULT_LOADOUT.map(() => 0), enemy: DEFAULT_LOADOUT.map(() => 0) };
     this.playerHp = DEMO.baseHp;
     this.enemyHp = DEMO.baseHp;
@@ -595,8 +637,7 @@ export class Battle {
     this.#spellSplashes = [];
     this.#full72Round = this.loadout.some((_, slot) => profileCards(this.getCustomProfile(slot))
       .some(card => findSupportCard(card.id)?.kind === 'technique'));
-    this.#goldLimit = Math.max(DEMO.maxGold, ...this.loadout.flatMap((_, slot) =>
-      [this.getSideSlotProfile('friendly', slot).cost, this.getSideSlotProfile('enemy', slot).cost]));
+    this.#baseGoldLimit = this.calculateBaseGoldLimit();
     this.botDecisionIn = this.botDecisionSeconds;
     this.botChoice = undefined;
     this.#commanderBankDeadline = undefined;
@@ -631,7 +672,7 @@ export class Battle {
     if (this.#spellSplashes.length) this.#spellSplashes = [];
     const advanced = this.#full72Round || this.units.some(unit => unit.r3) || this.#projectiles.length > 0;
     for (const side of ['friendly', 'enemy'] as const) {
-      this.gold[side] = Math.min(this.#goldLimit, this.gold[side] + DEMO.goldPerSecond * dt);
+      this.gold[side] = Math.min(this.getGoldLimit(side), this.gold[side] + DEMO.goldPerSecond * dt);
       this.cooldowns[side] = this.cooldowns[side].map(cooldown => Math.max(0, cooldown - dt));
     }
     if (advanced) {
@@ -1025,6 +1066,7 @@ export class Battle {
       this.botDecisionIn += this.botDecisionSeconds;
       const choice = this.chooseBotSlot();
       if (choice && this.summon('enemy', choice.slot)) this.botChoice = { ...choice, at: this.elapsed };
+      else if (!choice && this.shouldBotUpgradeStorage()) this.upgradeStorage('enemy');
     }
   }
 
@@ -1205,6 +1247,23 @@ export class Battle {
 
   private get botDecisionSeconds(): number {
     return this.#mode === 'training' ? TRAINING_BOT_DECISION_SECONDS : TEMP_R1C.botDecisionSeconds;
+  }
+
+  private shouldBotUpgradeStorage(): boolean {
+    const mode = this.#mode;
+    if (mode === 'training' || mode === 'raid' || this.#commanderBankDeadline !== undefined) return false;
+    if (!this.canUpgradeStorage('enemy') || this.gold.enemy < this.getGoldLimit('enemy')) return false;
+
+    const own = this.units.filter(unit => unit.side === 'enemy' && !unit.r3?.summonKind && !nonAttacking(unit));
+    if (own.length < (mode === 'solo' ? 3 : 2)
+      || !own.some(unit => !isSupport(unit) && unit.x < DEMO.width / 2 && unit.hp + (unit.shieldHp ?? 0) >= 30)) return false;
+    const foes = this.units.filter(unit => unit.side === 'friendly');
+    if (mode === 'solo' ? foes.length > 0 : foes.some(unit =>
+      unit.x + unit.speed * (mode === 'command' ? 3 : 2) >= DEMO.enemyBaseX - 180)) return false;
+
+    const prices = this.loadout.map((_, slot) => this.getSideSlotProfile('enemy', slot).cost);
+    const reserve = Math.max(...prices) + (mode === 'command' ? Math.min(...prices) : mode === 'solo' ? 20 : 0);
+    return this.gold.enemy - this.getStorageUpgradeCost('enemy')! >= reserve;
   }
 
   private chooseBotSlot(): { slot: number; reason: string } | undefined {

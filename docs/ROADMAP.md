@@ -1,12 +1,14 @@
 # Roadmap LaneForge — Modular Unit + Weapon System
 
-## R3 ART72 + R4E — Chuẩn bị phát hành chung
+## R4F — Kho Vàng · Chờ Owner nghiệm thu
 
-Checkpoint local kết hợp 72/72 minh họa WebP 448×448 trong `src/assets/cards/` với Ải 0 Tập trận. Thư viện, Xưởng và Chi tiết dùng cùng ánh xạ theo ID. Artwork được Owner duyệt mỹ thuật và có ghi nguồn AI. Bản PNG cùng hồ sơ nguồn giữ local. Hồ sơ quyền sử dụng/phân phối của bộ Preview và master tham chiếu vẫn cần bổ sung theo Technical Audit.
+Trong trận, mỗi phe mua tối đa ba cấp Kho bằng 40/60/80 Vàng. Mỗi cấp cộng 50 vào trần riêng trên trần cơ sở chung, giữ 100 Vàng đầu trận và +5/giây. Chơi lại và về chuẩn bị đưa Kho về cấp 0. Training và Đột Kích giữ chính sách mua quân của từng ải. Các thông số `TEMP_R4F` chờ đánh giá chiến thuật.
 
-Giữ nguyên Full72, Combat VFX R3.2B, Solo Mirror, ba ải thử thách, Replay, BALANCE_HOLD, #57 +8 Vàng và Thermal Shock OFF.
+## R3 ART72 + R4E — Đã phát hành `77b9335eeee8ed36acdcdd441d1c3ebfa96bffc5`
 
-## R4E — Ải 0 Tập trận trong checkpoint local
+Pages phục vụ 72 minh họa WebP 448×448 cùng Ải 0 Tập trận. Artwork ghi nguồn ChatGPT Images theo xác nhận và phạm vi phân phối Owner đã duyệt. PNG và hồ sơ nguồn lưu local. Full72, Combat VFX R3.2B, Solo Mirror, ba ải thử thách, Replay, BALANCE_HOLD, #57 +8 Vàng và Thermal Shock OFF được giữ trong bản phát hành. [GitHub Pages](https://vesperkrock.github.io/laneforge-game/)
+
+### R4E — Ải 0 Tập trận
 
 Ải 0 Tập trận mở sẵn và có thể bỏ qua. Bot dùng preset và ra quân theo nhịp cố định, cùng luật Vàng, hồi chiêu và mua quân. Tiến trình Tập trận độc lập với chuỗi ba ải thử thách.
 
@@ -74,7 +76,8 @@ Mặc định vẫn là sáu preset R1D, chọn năm loại khác nhau làm đ�
 | R3 Preview 18/72 | 18 thẻ thử nghiệm và nền ô theo trang bị. Sốc nhiệt chỉ bật trong kiểm thử | 54 thẻ còn lại, cân bằng, hạng và ô Lõi tiếp tục để mở. [Luật và trạng thái](SPELL_CARDS.md) |
 | R4A–R4A.2 — PUBLIC | Ba thử thách PvE KHÓ/KHÓ+, dùng cùng năm build Player/Bot | Phát hành tại `a5206de4bd1ac4dede54bbb55f0a7694f61f3de0` |
 | R4D — ACCEPTED | Nghiệm thu công bằng và đường thắng của ba ải PvE | Kế thừa 211/211 × 2 lượt trên cùng byte của mã chạy và test |
-| R4E — LOCAL | Ải 0 Tập trận tùy chọn | Nghiệm thu độ dễ tiếp cận, Replay, tiến trình độc lập và giao diện desktop/mobile |
+| R4E — PUBLIC | Ải 0 Tập trận tùy chọn | Phát hành cùng ART72 tại `77b9335` |
+| R4F — OWNER REVIEW | Nâng Kho Vàng trong trận cho từng phe | Giá 40/60/80, thêm 50 trần mỗi cấp, chờ nghiệm thu chiến thuật |
 | R5 — PROPOSED | Mobile QA: touch, hiệu năng, Android/iOS | Kiểm thử thiết bị thật, pin, ổn định; QA trình duyệt mobile không đồng nghĩa đã có ứng dụng điện thoại |
 | R6 — PROPOSED | Nội dung, QA và phát hành thương mại | Phạm vi, tiêu chí phát hành và quy trình cửa hàng được Owner duyệt riêng |
 | Nhánh tương lai — OPEN | Xích, cung/nỏ, phép; projectile và tương tác đặc biệt | Duyệt cơ chế riêng trước khi chuyển từ catalogue sang gameplay |

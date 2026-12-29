@@ -5581,6 +5581,249 @@ test('R4E training spends normal gold, cycles presets and repeats the same openi
   expect(play(13)).toEqual(opening);
 });
 
+test.describe('R4F Gold Storage', () => {
+  test('both sides pay identical exact prices and keep independent levels, caps, slots and bases', () => {
+    const battle = new Battle();
+    battle.start();
+    for (const [level, cost] of [40, 60, 80].entries()) {
+      battle.gold = { friendly: cost, enemy: cost };
+      battle.cooldowns.friendly.fill(5);
+      battle.cooldowns.enemy.fill(5);
+      expect(battle.getStorageUpgradeCost('friendly')).toBe(cost);
+      expect(battle.getStorageUpgradeCost('enemy')).toBe(cost);
+      expect(battle.upgradeStorage('friendly')).toBe(true);
+      expect([battle.gold.friendly, battle.getStorageLevel('friendly'), battle.getGoldLimit('friendly')])
+        .toEqual([0, level + 1, 125 + (level + 1) * 50]);
+      expect([battle.gold.enemy, battle.getStorageLevel('enemy'), battle.getGoldLimit('enemy')])
+        .toEqual([cost, level, 125 + level * 50]);
+      expect(battle.upgradeStorage('enemy')).toBe(true);
+      expect(battle.gold.enemy).toBe(0);
+      expect(battle.getGoldLimit('enemy')).toBe(battle.getGoldLimit('friendly'));
+      expect(battle.cooldowns).toEqual({ friendly: [5, 5, 5, 5, 5], enemy: [5, 5, 5, 5, 5] });
+      expect([battle.playerHp, battle.enemyHp, battle.units.length, battle.hits, battle.goldLimit]).toEqual([240, 240, 0, 0, 125]);
+    }
+    battle.gold.friendly = battle.getGoldLimit('friendly');
+    expect(battle.getStorageUpgradeCost('friendly')).toBeUndefined();
+    expect(battle.upgradeStorage('friendly')).toBe(false);
+    expect(battle.gold.friendly).toBe(275);
+  });
+
+  test('rejects invalid inputs, shortfalls and both non-running phases without a partial transaction', () => {
+    const battle = new Battle();
+    expect(battle.upgradeStorage('friendly')).toBe(false);
+    battle.start();
+    for (const gold of [39.99, 0, -1, NaN, Infinity]) {
+      battle.gold.friendly = gold;
+      const event = battle.event;
+      expect(battle.canUpgradeStorage('friendly')).toBe(false);
+      expect(battle.upgradeStorage('friendly')).toBe(false);
+      expect(battle.gold.friendly).toBe(gold);
+      expect(battle.event).toBe(event);
+      expect(battle.getStorageLevel('friendly')).toBe(0);
+    }
+    battle.gold.friendly = 100;
+    for (const forged of ['bot', '__proto__', 'constructor', null]) {
+      const side = forged as Side;
+      expect(battle.canUpgradeStorage(side)).toBe(false);
+      expect(battle.upgradeStorage(side)).toBe(false);
+      expect(() => battle.getGoldLimit(side)).toThrow(RangeError);
+    }
+    expect(battle.gold).toEqual({ friendly: 100, enemy: 100 });
+    expect(battle.upgradeStorage('friendly')).toBe(true);
+    expect(battle.upgradeStorage('friendly')).toBe(true);
+    expect(battle.upgradeStorage('friendly')).toBe(false);
+    battle.gold.friendly = 100;
+    battle.enemyHp = 0;
+    battle.step(.02);
+    expect(battle.phase).toBe('won');
+    expect(battle.upgradeStorage('friendly')).toBe(false);
+    expect(battle.getStorageLevel('friendly')).toBe(2);
+  });
+
+  test('income stays five per second, each pool clamps to its cap, and stockpiling respects the spawn and CD gates', () => {
+    const battle = new Battle();
+    battle.start();
+    battle.cooldowns.enemy.fill(99);
+    expect(battle.upgradeStorage('friendly')).toBe(true);
+    advanceR3F(battle, [.02], 1);
+    expect(battle.gold.friendly).toBeCloseTo(65);
+    expect(battle.gold.enemy).toBeCloseTo(105);
+    advanceR3F(battle, [.02], 25);
+    expect(battle.gold).toEqual({ friendly: 175, enemy: 125 });
+    battle.units.push(holdLine('sword', 'enemy', 99, DEMO.playerBaseX));
+    expect(battle.summon('friendly', 0)).toBe(false);
+    expect(battle.gold.friendly).toBe(175);
+    expect(battle.upgradeStorage('friendly')).toBe(true);
+    battle.units.length = 0;
+    for (const slot of [0, 2, 3, 4]) {
+      expect(battle.summon('friendly', slot)).toBe(true);
+      expect(battle.summon('friendly', slot)).toBe(false);
+      expect(battle.cooldowns.friendly[slot]).toBe(battle.getSlotProfile(slot).cooldown);
+    }
+    expect(battle.gold.friendly).toBe(0);
+    expect(battle.units).toHaveLength(4);
+    expect(battle.getGoldLimit('enemy')).toBe(125);
+  });
+
+  test('keeps the expensive legal purchase ceiling at level zero for both teams', () => {
+    const battle = new Battle();
+    const heavy = equipped('war_hammer', true, 'heavy_armor', 'vital_charm');
+    expect(battle.setCustomBuild(0, { ...heavy,
+      equipment: { ...heavy.equipment, socketRarity: { core: 'Truyền Thuyết', weapon: 'Truyền Thuyết', armor: 'Truyền Thuyết', accessory: 'Truyền Thuyết' } },
+      cardSockets: { core: ['r3_8', 'r3_14', 'r3_18'], weapon: ['r3_37', 'r3_43', 'r3_45'], armor: ['r3_56', 'r3_58', 'regeneration_57'],
+        accessory: ['r3_69', 'r3_72', 'r3_75'] } })).toBe(true);
+    const cost = battle.getSlotProfile(0).cost;
+    expect(cost).toBeGreaterThan(125);
+    expect(battle.getGoldLimit('enemy')).toBe(cost);
+    battle.start();
+    battle.cooldowns.enemy.fill(99);
+    advanceR3F(battle, [.02], (cost - 100) / 5 + .1);
+    expect(battle.gold).toEqual({ friendly: cost, enemy: cost });
+    expect(battle.upgradeStorage('friendly')).toBe(true);
+    expect(battle.getGoldLimit('friendly')).toBe(cost + 50);
+    expect(battle.getGoldLimit('enemy')).toBe(cost);
+    battle.cooldowns.enemy[0] = 0;
+    expect(battle.summon('enemy', 0)).toBe(true);
+    expect(battle.gold.enemy).toBe(0);
+  });
+
+  test('Bot invests at cap only in safe eligible modes and spends at most once per decision', () => {
+    function fixture(mode: BattleMode, seed: number, foeX?: number) {
+      const battle = new Battle();
+      battle.setMode(mode);
+      battle.start(seed);
+      const front = foeX === undefined ? 445 : Math.max(445, foeX + 20);
+      battle.units = [holdLine('shield', 'enemy', 100, front), holdLine('sword', 'enemy', 101, front + 25),
+        holdLine('spear', 'enemy', 102, front + 60)];
+      if (foeX !== undefined) battle.units.push(holdLine('axe', 'friendly', 103, foeX));
+      battle.gold.enemy = 125;
+      return battle;
+    }
+    for (const mode of ['solo', 'line', 'command'] as const) {
+      const battle = fixture(mode, 0);
+      advanceR3F(battle, [.025], .75);
+      expect(battle.getStorageLevel('enemy')).toBe(1);
+      expect(battle.gold.enemy).toBe(85);
+      expect(battle.units).toHaveLength(3);
+      expect(battle.botChoice).toBeUndefined();
+    }
+    const dearCounter = fixture('command', 1);
+    advanceR3F(dearCounter, [.025], .75);
+    expect(dearCounter.getStorageLevel('enemy')).toBe(0);
+    expect(dearCounter.gold.enemy).toBe(125);
+    const approaching = fixture('command', 0, 405);
+    approaching.units.at(-1)!.speed = TEMP_R1D_UNITS.gladiator.speed;
+    approaching.cooldowns.enemy.fill(99);
+    advanceR3F(approaching, [.025], .75);
+    expect(approaching.getStorageLevel('enemy')).toBe(0);
+    for (const mode of ['solo', 'line', 'command', 'raid', 'training'] as const) {
+      const defense = fixture(mode, 0, 745);
+      advanceR3F(defense, [.025], mode === 'training' ? 4.5 : .75);
+      expect(defense.getStorageLevel('enemy')).toBe(0);
+      expect(defense.units.filter(unit => unit.id < 100)).toHaveLength(1);
+      const bought = defense.botChoice!;
+      expect(defense.gold.enemy).toBe(125 - defense.getSideSlotProfile('enemy', bought.slot).cost);
+    }
+    for (const mode of ['training', 'raid'] as const) {
+      const quiet = fixture(mode, 0);
+      quiet.cooldowns.enemy.fill(99);
+      advanceR3F(quiet, [.025], 10);
+      expect(quiet.getStorageLevel('enemy')).toBe(0);
+      expect(quiet.gold.enemy).toBe(125);
+    }
+  });
+
+  test('replay and prepare reset both levels, then replaying the same paid inputs is deterministic', () => {
+    const battle = new Battle();
+    battle.setMode('line');
+    const opening = (seed?: number) => {
+      battle.start(seed);
+      expect(battle.gold).toEqual({ friendly: 100, enemy: 100 });
+      expect([battle.getStorageLevel('friendly'), battle.getStorageLevel('enemy')]).toEqual([0, 0]);
+      expect(battle.upgradeStorage('friendly')).toBe(true);
+      expect(battle.upgradeStorage('enemy')).toBe(true);
+      expect(battle.summon('friendly', 0)).toBe(true);
+      advanceR3F(battle, [.013, .027], 5);
+      return { roster: battle.challengeRoster, battle: JSON.stringify(battle), levels: [battle.getStorageLevel('friendly'), battle.getStorageLevel('enemy')] };
+    };
+    expect(opening(1234)).toEqual(opening());
+    battle.prepare();
+    expect(battle.phase).toBe('ready');
+    expect([battle.getGoldLimit('friendly'), battle.getGoldLimit('enemy')]).toEqual([125, 125]);
+    expect(battle.challengeRoster).toBeUndefined();
+    expect(battle.upgradeStorage('friendly')).toBe(false);
+  });
+
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
+    test(`${width}x${height} HUD, keyboard or touch, MAX, defeat and Replay`, async ({ page }, info) => {
+      const errors = observe(page);
+      await page.setViewportSize({ width, height });
+      await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+      await page.goto('./');
+      await page.locator('[data-stage="training"]').click();
+      await page.locator('#tab-battle').click();
+      const economy = page.locator('#battle-economy');
+      const upgrade = page.getByRole('button', { name: /Nâng cấp Kho Vàng/ });
+      const level = page.locator('#storage-level'), limit = page.locator('#gold-limit');
+      const description = page.locator('#storage-upgrade-status');
+      const shot = (name: string) => economy.screenshot({ path: info.outputPath(`r4f-${width}x${height}-${name}.png`) });
+      const activate = () => width < 1000 ? upgrade.tap() : upgrade.press('Enter');
+      await expect(upgrade).toBeDisabled();
+      await expect(upgrade).toHaveAccessibleDescription('Trần mới 175 · Chờ bắt đầu');
+      await shot('ready');
+      await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+      await page.locator('#play-start').click();
+      await expect(upgrade).toBeEnabled();
+      await expect(page.locator('#gold')).toHaveText('100');
+      await activate();
+      await expect(level).toHaveText('Kho cấp 1 · +5/giây');
+      await expect(limit).toHaveText('175');
+      await expect(page.locator('#gold')).toHaveText('60');
+      await expect(upgrade).toHaveText(/60 Vàng/);
+      await shot('level1');
+      await activate();
+      await expect(level).toHaveText('Kho cấp 2 · +5/giây');
+      await expect(limit).toHaveText('225');
+      await expect(upgrade).toBeDisabled();
+      await expect(description).toHaveText('Trần mới 275 · Thiếu Vàng');
+      await shot('shortfall');
+      await page.clock.runFor(16_200);
+      await expect(upgrade).toBeEnabled();
+      await expect(upgrade).toHaveText(/80 Vàng/);
+      await shot('affordable');
+      await activate();
+      await expect(level).toHaveText('Kho cấp 3 · MAX · +5/giây');
+      await expect(limit).toHaveText('275');
+      await expect(upgrade).toBeDisabled();
+      await expect(page.locator('#bot-gold-limit')).toHaveText('125');
+      await expect(page.locator('#bot-storage-level')).toHaveText('Kho cấp 0 · +5/giây');
+      await shot('max');
+      await page.clock.runFor(21_000);
+      await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'lost');
+      await expect(description).toContainText('Trận đã kết thúc');
+      await shot('ended');
+      await page.locator('#play-replay').click();
+      await expect(level).toHaveText('Kho cấp 0 · +5/giây');
+      await expect(limit).toHaveText('125');
+      await expect(page.locator('#gold')).toHaveText('100');
+      await expect(upgrade).toBeEnabled();
+      await shot('replay');
+      if (width === 1440) {
+        await page.clock.runFor(37_200);
+        await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'lost');
+        await expect(page.locator('#gold')).toHaveText('125');
+        await expect(upgrade).toBeDisabled();
+      }
+      const box = await upgrade.boundingBox(), canvas = await page.locator('#battlefield canvas').boundingBox();
+      expect(box?.height).toBeGreaterThanOrEqual(44);
+      expect(box!.y).toBeGreaterThanOrEqual(canvas!.y + canvas!.height);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(errors).toEqual([]);
+    });
+  }
+});
+
 test.describe('R4E Tập trận', () => {
   test.use({ hasTouch: true });
 

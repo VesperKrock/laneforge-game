@@ -50,10 +50,20 @@ h1 { font-size: clamp(29px, 3.8vw, 43px); line-height: 1.14; letter-spacing: -.0
 .deployment { padding-top: 27px; }
 .deployment-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 17px; gap: 12px; }
 h2 { margin: 0; font-size: 19px; font-weight: 550; letter-spacing: -.02em; }
-.gold-readout { display: grid; grid-template-columns: auto auto; column-gap: 13px; align-items: center; text-align: right; }
-.gold-readout > span { color: #d8bd81; font-size: 10px; letter-spacing: .09em; }
-.gold-readout strong { grid-row: span 2; color: #edce8b; font-size: 34px; line-height: 1; font-weight: 550; font-variant-numeric: tabular-nums; }
-.gold-readout small { color: #94a08f; font-size: 10px; }
+.battle-economy { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:8px; margin-bottom:10px; }
+.gold-readout, .storage-control { min-width:0; padding:7px 10px; border:1px solid #405650; border-radius:5px; background:#132329; }
+.gold-readout > span { color:#d8bd81; font-size:.74rem; }
+.gold-readout-bot > span { color:#e7a08b; }
+.gold-readout strong { color:#edce8b; font-size:1.35rem; line-height:1.15; font-weight:600; font-variant-numeric:tabular-nums; }
+.gold-cap, .gold-readout small, .storage-control small { color:#bfccbd; font-size:.75rem; }
+.gold-readout small { display:block; }
+.storage-control { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:5px 10px; }
+#upgrade-storage { min-height:44px; white-space:normal; }
+#storage-upgrade-price { margin-inline-start:5px; color:#f0d698; white-space:nowrap; }
+@media (max-width:565px) {
+  .battle-economy { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .storage-control { grid-column:1/-1; justify-content:start; }
+}
 .slots { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .slot { position: relative; display: flex; flex-direction: column; align-items: flex-start; border: 1px solid #2a3830; border-radius: 4px; min-height: 164px; padding: 15px; background: #131e1c; color: #d2dccd; text-align: left; }
 .slot-number { color: #7f9286; font-size: 10px; font-variant-numeric: tabular-nums; }
@@ -80,7 +90,7 @@ footer p { max-width: 720px; margin: 0; font-size: 10px; color: #8f9c90; line-he
 .temporary-label { color: #c8b480; font-size: 9px; font-weight: 700; letter-spacing: .05em; margin-right: 9px; }
 .footer-wordmark { color: #758478; font-size: 9px; letter-spacing: .16em; flex-shrink: 0; }
 @media (min-width: 1500px) { .shell { padding-top: 20px; } .intro { padding-top: 45px; } }
-@media (max-width: 700px) { .shell { padding: 0 18px; } .masthead { padding: 20px 0; } .brand { font-size: 14px; } .intro { align-items: start; flex-direction: column; padding-top: 28px; gap: 17px; } .start-button { width: 100%; } .slots { gap: 7px; } .slot { padding: 10px 7px; min-height: 167px; } .slot strong { font-size: 11px; } .slot > span:last-of-type { font-size: 9px; line-height: 1.5; } .slot em { font-size: 10px; } .battle-topline { padding: 12px; } .battle-topline > span:first-child { font-size: 9px; letter-spacing: .05em; } #battle-status { font-size: 10px; } .base-readouts { padding: 15px 14px 0; font-size: 9px; } .base-readouts strong { font-size: 14px; } .battle-foot { align-items: start; flex-direction: column; gap: 8px; padding: 11px 12px; } h2 { font-size: 15px; } .deployment-heading .eyebrow { font-size: 9px; } .gold-readout { column-gap: 8px; } .gold-readout strong { font-size: 29px; } .gold-readout > span, .gold-readout small { font-size: 9px; } footer { align-items: start; flex-direction: column; gap: 14px; } }
+@media (max-width: 700px) { .shell { padding: 0 18px; } .masthead { padding: 20px 0; } .brand { font-size: 14px; } .intro { align-items: start; flex-direction: column; padding-top: 28px; gap: 17px; } .start-button { width: 100%; } .slots { gap: 7px; } .slot { padding: 10px 7px; min-height: 167px; } .slot strong { font-size: 11px; } .slot > span:last-of-type { font-size: 9px; line-height: 1.5; } .slot em { font-size: 10px; } .battle-topline { padding: 12px; } .battle-topline > span:first-child { font-size: 9px; letter-spacing: .05em; } #battle-status { font-size: 10px; } .base-readouts { padding: 15px 14px 0; font-size: 9px; } .base-readouts strong { font-size: 14px; } .battle-foot { align-items: start; flex-direction: column; gap: 8px; padding: 11px 12px; } h2 { font-size: 15px; } .deployment-heading .eyebrow { font-size: 9px; } footer { align-items: start; flex-direction: column; gap: 14px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
 .workshop { margin-top: 18px; padding: 16px; border: 1px solid #465448; border-radius: 4px; background: #14211f; }
 .workshop summary { cursor: pointer; color: #f0d89f; font-size: 14px; min-height: 44px; }

@@ -151,7 +151,7 @@
         <div class="battle-preview-actions"><button id="go-prepare" class="setup-button" type="button">Chọn trận</button><button id="play-start" class="start-button" type="button" aria-describedby="battle-readiness">Bắt đầu trận</button></div>
       </div>
       <section class="deployment bot-deployment dev-only" aria-labelledby="bot-title">
-        <div class="deployment-heading"><div><p class="eyebrow">BOT · TỰ ĐIỀU KHIỂN</p><h2 id="bot-title">Đối thủ cùng luật triệu hồi</h2></div><div class="gold-readout"><span>VÀNG BOT</span><strong id="bot-gold">100</strong><small>+5 / giây · tối đa 125</small></div></div>
+        <div class="deployment-heading"><div><p class="eyebrow">BOT · TỰ ĐIỀU KHIỂN</p><h2 id="bot-title">Đối thủ cùng luật triệu hồi</h2></div></div>
         <div id="bot-slots" class="slots">
           <button class="slot" type="button" disabled><span class="unit-symbol" aria-hidden="true">TK</span><strong>Trường Kiếm</strong><span class="slot-price"></span><em class="slot-cooldown">Chờ bắt đầu</em></button>
           <button class="slot" type="button" disabled><span class="unit-symbol" aria-hidden="true">RI</span><strong>Rìu</strong><span class="slot-price"></span><em class="slot-cooldown">Chờ bắt đầu</em></button>
@@ -174,7 +174,15 @@
       </section>
 
       <section class="deployment" aria-labelledby="deployment-title">
-        <div class="deployment-heading"><div><p class="eyebrow dev-only">PLAYER · BẠN ĐIỀU KHIỂN</p><h2 id="deployment-title"><span class="player-only">Triệu hồi quân</span><span class="dev-only">Năm slot. Đội hình của bạn.</span></h2></div><div class="gold-readout"><span>VÀNG</span><strong id="gold">100</strong><small>+5 / giây · tối đa 125</small></div></div>
+        <div class="deployment-heading"><div><p class="eyebrow dev-only">PLAYER · BẠN ĐIỀU KHIỂN</p><h2 id="deployment-title"><span class="player-only">Triệu hồi quân</span><span class="dev-only">Năm slot. Đội hình của bạn.</span></h2></div></div>
+        <div id="battle-economy" class="battle-economy" role="group" aria-label="Kinh tế trong trận">
+          <div class="gold-readout"><span>Vàng ta</span><div><strong id="gold">100</strong><span class="gold-cap"> / <span id="gold-limit">125</span></span></div><small id="storage-level">Kho cấp 0 · +5/giây</small></div>
+          <div class="gold-readout gold-readout-bot"><span>Vàng Bot</span><div><strong id="bot-gold">100</strong><span class="gold-cap"> / <span id="bot-gold-limit">125</span></span></div><small id="bot-storage-level">Kho cấp 0 · +5/giây</small></div>
+          <div class="storage-control">
+            <button id="upgrade-storage" type="button" class="setup-button" aria-describedby="storage-upgrade-status" disabled>Nâng cấp Kho Vàng <span id="storage-upgrade-price">40 Vàng</span></button>
+            <small id="storage-upgrade-status" role="status">Trần mới 175 · Chờ bắt đầu</small>
+          </div>
+        </div>
         <p id="training-hint" hidden></p>
         <div id="player-slots" class="slots">
           <button id="summon" class="slot active-slot" type="button" disabled><span class="slot-number">01</span><span class="unit-symbol" aria-hidden="true">TK</span><strong>Trường Kiếm</strong><span class="slot-price"></span><small class="slot-note"></small><em id="cooldown" class="slot-cooldown">Chờ bắt đầu</em></button>

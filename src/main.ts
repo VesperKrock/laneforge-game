@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Battle, BATTLE_MODES, DEMO, TRAINING_BOT_DECISION_SECONDS, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
+import { Battle, BATTLE_MODES, DEMO, TRAINING_BOT_DECISION_SECONDS, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1, TEMP_R4F } from './game/Battle';
 import type { Side, Unit, UnitKind } from './game/Battle';
 import { BattleScene } from './game/BattleScene';
 import { WorkshopScene } from './game/WorkshopScene';
@@ -1167,7 +1167,14 @@ const slots = { friendly: prepareSlots('friendly'), enemy: prepareSlots('enemy')
 const gold = element('gold');
 const botGold = element('bot-gold');
 const botChoice = element('bot-choice');
-const goldLimits = document.querySelectorAll('.gold-readout small');
+const goldLimit = element('gold-limit');
+const botGoldLimit = element('bot-gold-limit');
+const storage = element('storage-level');
+const botStorage = element('bot-storage-level');
+const storageUpgrade = element<HTMLButtonElement>('upgrade-storage');
+const storagePrice = element('storage-upgrade-price');
+const storageStatus = element('storage-upgrade-status');
+storageUpgrade.addEventListener('click', () => { battle.upgradeStorage('friendly'); updateUi(); });
 const status = element('battle-status');
 const event = element('battle-event');
 const allies = element('allies');
@@ -1201,15 +1208,27 @@ function updateUi(): void {
   const customs = battle.loadout.map((_, slot) => battle.getCustomProfile(slot));
   const customKey = customs.map(p => p ? JSON.stringify(p.build) : '').join(',');
   const skins = playerSkins();
-  const ui = [battle.phase, battle.mode, customKey, skins.join(','), editorSlot, [...drafts.keys()].join(','), editorNotice, selected.join(','), battle.loadout.join(','), Math.floor(battle.gold.friendly), Math.floor(battle.gold.enemy), ...remaining.friendly, ...remaining.enemy, ...ready.friendly, ...ready.enemy, highlighted, battle.botChoice?.at, friendlyCount, battle.hits, battle.playerHp, battle.enemyHp, battle.event].join('|');
+  const playerLevel = battle.getStorageLevel('friendly'), botLevel = battle.getStorageLevel('enemy');
+  const playerCap = battle.getGoldLimit('friendly'), botCap = battle.getGoldLimit('enemy');
+  const canUpgrade = battle.canUpgradeStorage('friendly');
+  const ui = [battle.phase, battle.mode, customKey, skins.join(','), editorSlot, [...drafts.keys()].join(','), editorNotice, selected.join(','), battle.loadout.join(','), Math.floor(battle.gold.friendly), Math.floor(battle.gold.enemy), playerLevel, botLevel, playerCap, botCap, canUpgrade, ...remaining.friendly, ...remaining.enemy, ...ready.friendly, ...ready.enemy, highlighted, battle.botChoice?.at, friendlyCount, battle.hits, battle.playerHp, battle.enemyHp, battle.event].join('|');
   if (ui === previousUi) return;
   previousUi = ui;
   gold.textContent = String(Math.floor(battle.gold.friendly));
   botGold.textContent = String(Math.floor(battle.gold.enemy));
-  goldLimits.forEach(label => {
-    const text = `+${DEMO.goldPerSecond} / giây · tối đa ${battle.goldLimit}`;
-    if (label.textContent !== text) label.textContent = text;
-  });
+  goldLimit.textContent = String(playerCap);
+  botGoldLimit.textContent = String(botCap);
+  const storageLabel = (level: number) => `Kho cấp ${level}${level === TEMP_R4F.upgradeCosts.length ? ' · MAX' : ''} · +${DEMO.goldPerSecond}/giây`;
+  storage.textContent = storageLabel(playerLevel);
+  botStorage.textContent = storageLabel(botLevel);
+  const price = battle.getStorageUpgradeCost('friendly');
+  storageUpgrade.disabled = !canUpgrade;
+  storagePrice.textContent = price === undefined ? 'MAX' : `${price} Vàng`;
+  const reason = battle.phase === 'ready' ? ' · Chờ bắt đầu' : battle.phase !== 'running' ? ' · Trận đã kết thúc'
+    : canUpgrade ? '' : ' · Thiếu Vàng';
+  const upgradeText = price === undefined ? 'Đã đạt trần nâng cấp' + (battle.phase === 'running' ? '' : reason)
+    : `Trần mới ${playerCap + TEMP_R4F.capacityPerLevel}${reason}`;
+  if (storageStatus.textContent !== upgradeText) storageStatus.textContent = upgradeText;
   botChoice.textContent = battle.botChoice ? `Bot: ${battle.getSideSlotProfile('enemy', battle.botChoice.slot).name} · ${battle.botChoice.reason}` : 'Bot chưa triệu hồi.';
   allies.textContent = String(friendlyCount);
   hits.textContent = String(battle.hits);
