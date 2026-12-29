@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Battle, BATTLE_MODES, DEMO, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
+import { Battle, BATTLE_MODES, DEMO, TRAINING_BOT_DECISION_SECONDS, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1 } from './game/Battle';
 import type { Side, Unit, UnitKind } from './game/Battle';
 import { BattleScene } from './game/BattleScene';
 import { WorkshopScene } from './game/WorkshopScene';
@@ -124,11 +124,17 @@ const botTitle = element('bot-title');
 const stages = ['raid', 'line', 'command'] as const;
 const playMatchNotes = {
   solo: 'Cùng đội hình. Thắng bại nằm ở cách ra quân.',
+  training: 'Có thể bỏ qua. Thử triệu hồi Khiên trước, rồi đưa Giáo theo sau.',
   raid: 'Bot có đội riêng và dồn quân từ sớm.',
   line: 'Bot có đội riêng, giữ tuyến rồi phản công.',
   command: 'Bot có đội riêng và đổi cách ra quân theo trận.',
 } as const;
 const progressKey = 'laneforge.pve-progress';
+const trainingKey = 'laneforge.training-complete';
+function readTrainingCompletion(): boolean {
+  try { return localStorage.getItem(trainingKey) === '1'; }
+  catch { return false; }
+}
 function readProgress(): number {
   try {
     const raw = localStorage.getItem(progressKey);
@@ -139,10 +145,11 @@ function readProgress(): number {
   return 0;
 }
 let completedStages = readProgress();
+let trainingComplete = readTrainingCompletion();
 let clearedThisMatch = false;
 const playStageList = element('play-stage-list');
 const playMatchNote = element('play-match-note');
-const modeNames = { solo: 'Solo Mirror', raid: 'Ải 1 · Đột Kích', line: 'Ải 2 · Phòng Tuyến', command: 'Ải 3 · Chỉ Huy' } as const;
+const modeNames = { solo: 'Solo Mirror', training: 'Ải 0 · Tập trận', raid: 'Ải 1 · Đột Kích', line: 'Ải 2 · Phòng Tuyến', command: 'Ải 3 · Chỉ Huy' } as const;
 const portraits = new Map<string, HTMLImageElement>();
 function thumbnail(source: string, crop: readonly number[], width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -174,15 +181,16 @@ function paintMode(picture: HTMLElement, stage: keyof typeof modeNames): void {
   if (picture.dataset.mode === stage) return;
   picture.dataset.mode = stage;
   const cast: Record<typeof stage, AppearanceId[]> = {
-    solo: ['actor_1_1', 'actor_2_1'], raid: ['actor_2_4', 'actor_2_7'],
+    solo: ['actor_1_1', 'actor_2_1'], training: ['actor_1_1', 'actor_2_4'], raid: ['actor_2_4', 'actor_2_7'],
     line: ['actor_2_1', 'actor_3_6'], command: ['actor_3_6', 'actor_1_1'],
   };
   picture.setAttribute('aria-hidden', 'true');
   picture.replaceChildren(...cast[stage].map(portrait));
 }
-const stageControls = (['solo', ...stages] as const).map((stage, index) => {
+const stageControls = (['solo', 'training', ...stages] as const).map(stage => {
+  const number = stage === 'solo' ? -1 : stage === 'training' ? 0 : stages.indexOf(stage) + 1;
   const label = stage === 'solo' ? null : element('pve-progress').appendChild(document.createElement('li'));
-  if (label) label.id = `pve-stage-${index}`;
+  if (label) label.id = `pve-stage-${number}`;
   const option = stage === 'solo' ? soloOption : new Option(BATTLE_MODES[stage].name, stage);
   if (stage !== 'solo') modeSelect.add(option);
   const button = document.createElement('button');
@@ -199,18 +207,19 @@ const stageControls = (['solo', ...stages] as const).map((stage, index) => {
   button.append(picture, nameText, badge, caption);
   playStageList.appendChild(document.createElement('li')).append(button);
   button.addEventListener('click', () => changeMatch(stage));
-  return { stage, option, label, button, badge, caption };
+  return { stage, number, option, label, button, badge, caption };
 });
 function updateProgress(): void {
-  for (const [index, { option, label, button, badge, caption }] of stageControls.entries()) {
-    const locked = index > completedStages + 1;
-    const completed = index > 0 && index <= completedStages;
+  for (const { stage, number, option, label, button, badge, caption } of stageControls) {
+    const locked = number > completedStages + 1;
+    const completed = stage === 'training' ? trainingComplete : number > 0 && number <= completedStages;
     option.disabled = locked;
-    if (label) label.textContent = `Ải ${index} · ${locked ? `Khóa — thắng Ải ${index - 1} để mở`
+    if (label) label.textContent = `Ải ${number} · ${locked ? `Khóa — thắng Ải ${number - 1} để mở`
       : completed ? 'Đã hoàn thành' : 'Sẵn sàng'}`;
     button.dataset.stageState = locked ? 'locked' : completed ? 'completed' : 'ready';
     badge.textContent = locked ? 'Đang khóa' : completed ? 'Đã vượt' : 'Sẵn sàng';
-    caption.textContent = locked ? `Thắng ải ${index - 1} để mở` : index === 0 ? 'Cùng đội hình' : BATTLE_MODES[option.value as typeof stages[number]].name.split(' · ').at(-1)!;
+    caption.textContent = locked ? `Thắng ải ${number - 1} để mở` : stage === 'solo' ? 'Cùng đội hình'
+      : stage === 'training' ? 'Có thể bỏ qua' : BATTLE_MODES[stage].name.split(' · ').at(-1)!;
   }
 }
 updateProgress();
@@ -532,35 +541,143 @@ function initCardLibrary(): () => void {
   const action = element<HTMLButtonElement>('card-detail-action');
   const cards = [...SUPPORT_CARDS].sort((a, b) => a.definition.sourceStt - b.definition.sourceStt);
   const approvedArt = {
-    fire_enchant_20: { path: './assets/cards/card-020-yem-phep-lua.png', alt: 'Lưỡi kiếm cong sáng cam, bao quanh bởi ngọn lửa' },
-    ice_enchant_21: { path: './assets/cards/card-021-yem-phep-bang.png', alt: 'Lưỡi vũ khí pha lê xanh với các mảnh băng' },
-    electric_enchant_22: { path: './assets/cards/card-022-yem-phep-dien.png', alt: 'Lưỡi vũ khí xanh với các tia điện vàng' },
-    light_enchant_23: { path: './assets/cards/card-023-yem-phep-anh-sang.png', alt: 'Lưỡi vũ khí sáng bạc trước vòng hào quang vàng' },
-    dark_enchant_24: { path: './assets/cards/card-024-yem-phep-bong-toi.png', alt: 'Lưỡi vũ khí cong với dải năng lượng tím' },
-    shockwave_40: { path: './assets/cards/card-040-chan-dong.png', alt: 'Búa giữa vòng chấn động ánh vàng' },
-    lifesteal_41: { path: './assets/cards/card-041-hap-huyet.png', alt: 'Kiếm bạc và hồng ngọc giữa dải năng lượng đỏ' },
-    fire_armor_48: { path: './assets/cards/card-048-khang-phep-lua-giap.png', alt: 'Giáp vai viền vàng trước luồng lửa cam' },
-    ice_armor_49: { path: './assets/cards/card-049-khang-phep-bang-giap.png', alt: 'Giáp ngực bạc bên vòng chắn và mảnh băng xanh' },
-    electric_armor_50: { path: './assets/cards/card-050-khang-phep-dien-giap.png', alt: 'Tấm giáp viền vàng chắn tia sét' },
-    light_armor_51: { path: './assets/cards/card-051-khang-phep-anh-sang-giap.png', alt: 'Giáp cổ và vai bên dưới tia sáng vàng bật khỏi vòng chắn' },
-    dark_armor_52: { path: './assets/cards/card-052-khang-phep-bong-toi-giap.png', alt: 'Mũ giáp bạc sau vòng chắn tím đẩy lùi bóng tối' },
-    regeneration_57: { path: './assets/cards/card-057-tai-tao.png', alt: 'Mầm xanh và lõi lục bảo giữa làn hồi phục' },
-    fire_accessory_60: { path: './assets/cards/card-060-khang-phep-lua-phu-kien.png', alt: 'Mặt dây chuyền đá đỏ giữa ngọn lửa' },
-    ice_accessory_61: { path: './assets/cards/card-061-khang-phep-bang-phu-kien.png', alt: 'Mặt dây chuyền hình bông tuyết bên mảnh băng xanh' },
-    electric_accessory_62: { path: './assets/cards/card-062-khang-phep-dien-phu-kien.png', alt: 'Nhẫn vàng đính đá xanh giữa các tia điện' },
-    light_accessory_63: { path: './assets/cards/card-063-khang-phep-anh-sang-phu-kien.png', alt: 'Trâm vàng hình mặt trời với viên ngọc sáng ở giữa' },
-    dark_accessory_64: { path: './assets/cards/card-064-khang-phep-bong-toi-phu-kien.png', alt: 'Mặt dây chuyền trăng khuyết và đá tím giữa làn bóng tối' },
+    r3_1: { path: './assets/cards/card-001-tho-san-tien-thuong.webp', alt: 'Nữ sát thủ trùm mũ xanh chàm cầm hai dao găm bạc, lướt qua hàng khiên về phía người mang dấu hình thoi vàng.' },
+    r3_2: { path: './assets/cards/card-002-bersecker.webp', alt: 'Chiến binh tóc đỏ gầm vang, tay nắm rìu bạc nạm ruby. Bốn vệt đỏ rực lần theo các mảng giáp nứt bên vai.' },
+    r3_3: { path: './assets/cards/card-003-cam-tu-quan.webp', alt: 'Chiến binh tóc trắng mặc áo nhẹ, quàng khăn vàng, áp sát một lính đội mũ sắt và đưa dao thấp tới sát giáp đối phương.' },
+    r3_4: { path: './assets/cards/card-004-bac-thay-phi-dao.webp', alt: 'Nữ phi đao thủ mặc áo màu mận, tóc cài trâm cánh én đỏ, bàn tay mở ra sau khi phóng hai dao bạc theo hai hướng.' },
+    r3_5: { path: './assets/cards/card-005-necromancer.webp', alt: 'Chiêu hồn sư tóc bạc mặc áo tím, cầm trượng xương gắn thạch anh tím. Dưới bàn tay ông, một bộ xương nhỏ ngẩng đầu và vươn lên từ vòng sáng tím lục.' },
+    r3_6: { path: './assets/cards/card-006-thuan-thu-su.webp', alt: 'Người thuần thú mặc áo xanh viền lông, má có hai vệt màu, chạm vào ấn dấu chân xanh lục cạnh một con sói xám mắt vàng.' },
+    r3_7: { path: './assets/cards/card-007-danh-ca.webp', alt: 'Nữ ca sĩ tóc bạc tím nhắm mắt hát. Ba nốt nhạc vàng nổi giữa những cung sóng vàng và xanh ngọc.' },
+    r3_8: { path: './assets/cards/card-008-ho-ve-hoang-gia.webp', alt: 'Hộ vệ đội mũ thép mào đỏ nâng khiên xanh viền vàng chặn một mũi tên từ trái sang. Một đồng minh cúi người sau vai hộ vệ bên phải.' },
+    r3_9: { path: './assets/cards/card-009-kiem-su.webp', alt: 'Kiếm sư đứng tuổi mặc áo trắng xanh, tóc búi buộc dải đỏ, cầm một kiếm bạc. Cung sáng chạm mũi kiếm bên phải.' },
+    r3_10: { path: './assets/cards/card-010-bang-dang.webp', alt: 'Ba chiến binh đeo khăn xanh chạy thành hình chữ V. Người đội mũ trùm dẫn đầu, hai đồng đội giữ hai cánh.' },
+    r3_11: { path: './assets/cards/card-011-phap-su-hoang-gia.webp', alt: 'Pháp sư khoác áo lam thêu vương miện vàng, đưa tay phóng hai quả cầu tím trắng lên góc phải.' },
+    r3_12: { path: './assets/cards/card-012-ke-chinh-phuc-khai-sang.webp', alt: 'Chiến binh đội mũ kín, hai tay nắm lại. Hai vầng phép vàng và tím cuộn từ hai bên vào giữa tấm giáp thép.' },
+    r3_13: { path: './assets/cards/card-013-sat-nhan-hang-loat.webp', alt: 'Sát thủ đeo mặt nạ chùng chân bên trái. Mũi đoản kiếm bắt ánh đỏ từ một ngôi sao bốn tia ở góc phải dưới.' },
+    r3_14: { path: './assets/cards/card-014-vo-tuong.webp', alt: 'Võ tướng nâng trường đao trước lá cờ đỏ viền vàng. Hai vòng hào khí vàng trải rộng quanh chân.' },
+    r3_15: { path: './assets/cards/card-015-ac-ma-thuong-co.webp', alt: 'Ác ma khổng lồ có hai sừng cong, mắt đỏ và giáp đá đen. Cùng một vòng sáng đỏ cam chạm vào hai chiến binh mặc áo choàng xanh và vàng ở hai góc dưới.' },
+    r3_16: { path: './assets/cards/card-016-quy-vuong.webp', alt: 'Vua đội miện đá đen, mặc áo choàng tím, cầm trượng gắn ngọc đỏ. Hai chiến binh giáp tối quỳ ở hai góc dưới.' },
+    r3_17: { path: './assets/cards/card-017-nguoi-hung.webp', alt: 'Nhìn từ sau lưng, người hùng áo choàng xanh nâng kiếm bạc. Hai đồng minh đứng trong vòm sáng vàng trước mặt trời vừa lên.' },
+    r3_18: { path: './assets/cards/card-018-thanh-nhan.webp', alt: 'Thánh nhân búi tóc cài trâm lá vàng, choàng áo trắng, cúi nhìn một người đang nhắm mắt. Một giọt sáng nối bàn tay với ngực người ấy.' },
+    r3_19: { path: './assets/cards/card-019-vua-phap-thuat.webp', alt: 'Vua đội miện vàng, khoác nhung đỏ bên kinh thư mở. Lửa, băng và sét hội thành một điểm rồi tách ra chạm hai bóng người.' },
+    r3_25: { path: './assets/cards/card-025-tam-doc.webp', alt: 'Đoản kiếm chuôi xanh chúc sang phải. Ba giọt nọc màu lục vàng treo dọc mép lưỡi cong.' },
+    r3_26: { path: './assets/cards/card-026-thu-hoi-tu-dong.webp', alt: 'Lao thép cán da lơ lửng ngay trên găng tay. Đường sáng vàng nối nó với bóng lao nhỏ ở góc trên trái.' },
+    r3_27: { path: './assets/cards/card-027-day-lui.webp', alt: 'Chùy thép có múi va vào khiên tròn viền đồng. Người lính phía sau bật ngửa về bên phải.' },
+    r3_28: { path: './assets/cards/card-028-danh-ngat-ngu.webp', alt: 'Chùy đa diện nện lên mũ sắt kín. Ba sao vàng xoay quanh khe mắt theo một vòng tím.' },
+    r3_29: { path: './assets/cards/card-029-pha-giap.webp', alt: 'Đầu thương bạc đâm từ bên trái, tách giáp ngực xanh thép dọc đường giữa. Hai mảnh thép văng khỏi điểm chạm.' },
+    r3_30: { path: './assets/cards/card-030-giat-khien.webp', alt: 'Lao móc bạc quặp vành khiên đỏ. Bàn tay mang găng mở ra ở góc phải dưới, cách tấm khiên một khoảng.' },
+    r3_31: { path: './assets/cards/card-031-xuyen-khang-phep.webp', alt: 'Quyền trượng nạm đá vàng bắn tia sáng qua kết giới tím. Những mảnh tinh thể văng lên trái dọc đường tia.' },
+    r3_32: { path: './assets/cards/card-032-duc-dac.webp', alt: 'Rìu thép sẫm một lưỡi, cổ tra bọc vàng và cán da nâu. Ba rãnh đỏ hướng xuống mép rìu đang lóe sáng.' },
+    r3_33: { path: './assets/cards/card-033-tinh-xao.webp', alt: 'Kiếm bạc mảnh có chắn tay hình cánh và ngọc lam. Một chiếc lông trắng bay bên cạnh vệt gió xanh nhạt.' },
+    r3_34: { path: './assets/cards/card-034-phu-ho.webp', alt: 'Tinh Linh cánh lá nâng hạt sáng hướng về chiến binh. Ánh lục vàng nở trên ngực và tỏa quanh người đang nắm kiếm.' },
+    r3_35: { path: './assets/cards/card-035-giai-hieu-ung.webp', alt: 'Trượng bạc ôm viên ngọc xanh trắng. Ba dải gai tím vỡ dần khi chạm cung sáng.' },
+    r3_37: { path: './assets/cards/card-037-sat-thuong-chuan.webp', alt: 'Kiếm trắng đi từ trái qua vòng phép tím và giáp bạc, lộ mũi ở phía trên bên phải.' },
+    r3_38: { path: './assets/cards/card-038-cong-kich-chi-mang.webp', alt: 'Cận cảnh mũi kiếm bạc với sống vàng chạm tâm sáng của vòng ngắm màu hổ phách.' },
+    r3_39: { path: './assets/cards/card-039-phi-kiem.webp', alt: 'Thanh kiếm bạc có ngọc tím và chuôi xanh bay một mình qua nền xanh than.' },
+    r3_42: { path: './assets/cards/card-042-huyet-te.webp', alt: 'Đao nghi lễ cong lên phải. Một mảnh ngọc đỏ bật khỏi viên ruby nứt trên chuôi.' },
+    r3_43: { path: './assets/cards/card-043-thanh-khi.webp', alt: 'Thương trắng có sống vàng, quầng tròn phía sau và hai mảng giáp bạc xếp lớp bên dưới.' },
+    r3_44: { path: './assets/cards/card-044-ma-khi.webp', alt: 'Lưỡi hái thép đen uốn sang trái từ một ổ ngọc tím đỏ. Cán bọc da sẫm bên phải.' },
+    r3_45: { path: './assets/cards/card-045-hien-te.webp', alt: 'Dao nghi lễ chĩa thẳng xuống. Hai bên lưỡi có bốn cặp đốm lửa đỏ nối từ ổ lõi khuyết.' },
+    r3_46: { path: './assets/cards/card-046-cong-nap.webp', alt: 'Rìu hai lưỡi xanh thép với sáu dấu vương miện vàng khắc theo hàng, dấu ngoài bên phải sáng nhất.' },
+    r3_53: { path: './assets/cards/card-053-khang-day-lui.webp', alt: 'Khiên thép xanh dựng trên đá. Hai chấu bạc cắm vào khe sáng vàng khi sóng lam ập tới từ trái.' },
+    r3_54: { path: './assets/cards/card-054-khang-choang.webp', alt: 'Mũ bạc có chốt bùa lục trên đai vàng. Ba ngôi sao vàng bật lên từ một cung sáng xanh.' },
+    r3_56: { path: './assets/cards/card-056-vo-day.webp', alt: 'Giáp vai xanh cổ vịt có gờ thép chia múi, ba đinh đồng bên hông và quai da nằm trong lòng giáp.' },
+    r3_58: { path: './assets/cards/card-058-thanh-giap.webp', alt: 'Giáp ngực trắng viền vàng, hai vai cong như cánh hoa. Một vầng sáng vàng bao quanh eo và lưng.' },
+    r3_59: { path: './assets/cards/card-059-ma-giap.webp', alt: 'Giáp ngực thép đen nhìn nghiêng, cổ cao và vai trái lớn. Khói đỏ tím bốc lên từ lõi ngọc giữa ngực.' },
+    r3_65: { path: './assets/cards/card-065-khang-day-lui.webp', alt: 'Bùa dây đỏ đính ngọc hổ phách, buộc vào vòng bạc trên đá. Hai tua lụa bay sang phải trong luồng gió xanh.' },
+    r3_66: { path: './assets/cards/card-066-khang-choang.webp', alt: 'Mặt dây chuyền giọt nước xanh lam bên trái. Một tia sao vàng chạm màng sáng cong bên phải.' },
+    magic_resistance_67: { path: './assets/cards/card-067-khang-ma-thuat.webp', alt: 'Nhẫn thép ánh tím lót vàng. Các nét khắc hình lửa, băng và điện nối liền tới ổ thạch anh tím.' },
+    r3_68: { path: './assets/cards/card-068-aura-farming.webp', alt: 'Cờ đuôi nheo xanh thêu cánh và vuốt chim màu vàng. Hai vệt sáng vàng và lục quấn sát cán bọc da.' },
+    r3_69: { path: './assets/cards/card-069-ne-tranh.webp', alt: 'Giày da nâu khóa vàng lao chéo lên phải. Một vệt cam cắt ngang bóng giày xanh phía sau.' },
+    r3_70: { path: './assets/cards/card-070-ban-dong-hanh.webp', alt: 'Hai mặt bùa men lam viền vàng khắc hình kỵ sĩ và sói nhìn về nhau, nối bằng một sợi sáng vàng.' },
+    r3_71: { path: './assets/cards/card-071-tinh-thong-phep-thuat.webp', alt: 'Mặt bùa pha lê hai đầu bọc thép viền vàng. Dòng lửa cam từ trên trái và dòng băng xanh từ dưới phải gặp nhau trong lõi.' },
+    r3_72: { path: './assets/cards/card-072-y-chi-sat-da.webp', alt: 'Trái tim thép viền bạc đính ngọc lục nhô lên giữa hai mảnh giáp, bao quanh bởi vầng sáng vàng xanh.' },
+    r3_73: { path: './assets/cards/card-073-hieu-trieu-chien-tran.webp', alt: 'Cờ lam treo dọc mang khiên vàng nổi. Dưới cờ, một vòm sáng che ba bóng đồng minh đội mũ giáp.' },
+    r3_74: { path: './assets/cards/card-074-loi-moi-thuan-phuc.webp', alt: 'Cờ đen tím có dấu chân thú bạc và hai sừng trên đầu cán. Ba dải đỏ, tím, xanh ngọc chạy về phía đồng minh Ác.' },
+    r3_75: { path: './assets/cards/card-075-bat-kha-xam-pham.webp', alt: 'Bùa đồng hồ cát pha lê viền vàng nghiêng trong quả cầu trong suốt. Dòng cát sáng chảy qua eo kính.' },
+    fire_enchant_20: { path: './assets/cards/card-020-yem-phep-lua.webp', alt: 'Lưỡi kiếm cong sáng cam, bao quanh bởi ngọn lửa' },
+    ice_enchant_21: { path: './assets/cards/card-021-yem-phep-bang.webp', alt: 'Lưỡi vũ khí pha lê xanh với các mảnh băng' },
+    electric_enchant_22: { path: './assets/cards/card-022-yem-phep-dien.webp', alt: 'Lưỡi vũ khí xanh với các tia điện vàng' },
+    light_enchant_23: { path: './assets/cards/card-023-yem-phep-anh-sang.webp', alt: 'Lưỡi vũ khí sáng bạc trước vòng hào quang vàng' },
+    dark_enchant_24: { path: './assets/cards/card-024-yem-phep-bong-toi.webp', alt: 'Lưỡi vũ khí cong với dải năng lượng tím' },
+    shockwave_40: { path: './assets/cards/card-040-chan-dong.webp', alt: 'Búa giữa vòng chấn động ánh vàng' },
+    lifesteal_41: { path: './assets/cards/card-041-hap-huyet.webp', alt: 'Kiếm bạc và hồng ngọc giữa dải năng lượng đỏ' },
+    fire_armor_48: { path: './assets/cards/card-048-khang-phep-lua-giap.webp', alt: 'Giáp vai viền vàng trước luồng lửa cam' },
+    ice_armor_49: { path: './assets/cards/card-049-khang-phep-bang-giap.webp', alt: 'Giáp ngực bạc bên vòng chắn và mảnh băng xanh' },
+    electric_armor_50: { path: './assets/cards/card-050-khang-phep-dien-giap.webp', alt: 'Tấm giáp viền vàng chắn tia sét' },
+    light_armor_51: { path: './assets/cards/card-051-khang-phep-anh-sang-giap.webp', alt: 'Giáp cổ và vai bên dưới tia sáng vàng bật khỏi vòng chắn' },
+    dark_armor_52: { path: './assets/cards/card-052-khang-phep-bong-toi-giap.webp', alt: 'Mũ giáp bạc sau vòng chắn tím đẩy lùi bóng tối' },
+    regeneration_57: { path: './assets/cards/card-057-tai-tao.webp', alt: 'Mầm xanh và lõi lục bảo giữa làn hồi phục' },
+    fire_accessory_60: { path: './assets/cards/card-060-khang-phep-lua-phu-kien.webp', alt: 'Mặt dây chuyền đá đỏ giữa ngọn lửa' },
+    ice_accessory_61: { path: './assets/cards/card-061-khang-phep-bang-phu-kien.webp', alt: 'Mặt dây chuyền hình bông tuyết bên mảnh băng xanh' },
+    electric_accessory_62: { path: './assets/cards/card-062-khang-phep-dien-phu-kien.webp', alt: 'Nhẫn vàng đính đá xanh giữa các tia điện' },
+    light_accessory_63: { path: './assets/cards/card-063-khang-phep-anh-sang-phu-kien.webp', alt: 'Trâm vàng hình mặt trời với viên ngọc sáng ở giữa' },
+    dark_accessory_64: { path: './assets/cards/card-064-khang-phep-bong-toi-phu-kien.webp', alt: 'Mặt dây chuyền trăng khuyết và đá tím giữa làn bóng tối' },
   } as const;
   const artFiles = import.meta.glob<string>([
-    './assets/cards/card-020-yem-phep-lua.png', './assets/cards/card-021-yem-phep-bang.png', './assets/cards/card-022-yem-phep-dien.png',
-    './assets/cards/card-023-yem-phep-anh-sang.png', './assets/cards/card-024-yem-phep-bong-toi.png',
-    './assets/cards/card-040-chan-dong.png', './assets/cards/card-041-hap-huyet.png',
-    './assets/cards/card-048-khang-phep-lua-giap.png', './assets/cards/card-049-khang-phep-bang-giap.png',
-    './assets/cards/card-050-khang-phep-dien-giap.png', './assets/cards/card-051-khang-phep-anh-sang-giap.png',
-    './assets/cards/card-052-khang-phep-bong-toi-giap.png', './assets/cards/card-057-tai-tao.png',
-    './assets/cards/card-060-khang-phep-lua-phu-kien.png', './assets/cards/card-061-khang-phep-bang-phu-kien.png',
-    './assets/cards/card-062-khang-phep-dien-phu-kien.png', './assets/cards/card-063-khang-phep-anh-sang-phu-kien.png',
-    './assets/cards/card-064-khang-phep-bong-toi-phu-kien.png',
+    './assets/cards/card-001-tho-san-tien-thuong.webp',
+    './assets/cards/card-002-bersecker.webp',
+    './assets/cards/card-003-cam-tu-quan.webp',
+    './assets/cards/card-004-bac-thay-phi-dao.webp',
+    './assets/cards/card-005-necromancer.webp',
+    './assets/cards/card-006-thuan-thu-su.webp',
+    './assets/cards/card-007-danh-ca.webp',
+    './assets/cards/card-008-ho-ve-hoang-gia.webp',
+    './assets/cards/card-009-kiem-su.webp',
+    './assets/cards/card-010-bang-dang.webp',
+    './assets/cards/card-011-phap-su-hoang-gia.webp',
+    './assets/cards/card-012-ke-chinh-phuc-khai-sang.webp',
+    './assets/cards/card-013-sat-nhan-hang-loat.webp',
+    './assets/cards/card-014-vo-tuong.webp',
+    './assets/cards/card-015-ac-ma-thuong-co.webp',
+    './assets/cards/card-016-quy-vuong.webp',
+    './assets/cards/card-017-nguoi-hung.webp',
+    './assets/cards/card-018-thanh-nhan.webp',
+    './assets/cards/card-019-vua-phap-thuat.webp',
+    './assets/cards/card-025-tam-doc.webp',
+    './assets/cards/card-026-thu-hoi-tu-dong.webp',
+    './assets/cards/card-027-day-lui.webp',
+    './assets/cards/card-028-danh-ngat-ngu.webp',
+    './assets/cards/card-029-pha-giap.webp',
+    './assets/cards/card-030-giat-khien.webp',
+    './assets/cards/card-031-xuyen-khang-phep.webp',
+    './assets/cards/card-032-duc-dac.webp',
+    './assets/cards/card-033-tinh-xao.webp',
+    './assets/cards/card-034-phu-ho.webp',
+    './assets/cards/card-035-giai-hieu-ung.webp',
+    './assets/cards/card-037-sat-thuong-chuan.webp',
+    './assets/cards/card-038-cong-kich-chi-mang.webp',
+    './assets/cards/card-039-phi-kiem.webp',
+    './assets/cards/card-042-huyet-te.webp',
+    './assets/cards/card-043-thanh-khi.webp',
+    './assets/cards/card-044-ma-khi.webp',
+    './assets/cards/card-045-hien-te.webp',
+    './assets/cards/card-046-cong-nap.webp',
+    './assets/cards/card-053-khang-day-lui.webp',
+    './assets/cards/card-054-khang-choang.webp',
+    './assets/cards/card-056-vo-day.webp',
+    './assets/cards/card-058-thanh-giap.webp',
+    './assets/cards/card-059-ma-giap.webp',
+    './assets/cards/card-065-khang-day-lui.webp',
+    './assets/cards/card-066-khang-choang.webp',
+    './assets/cards/card-067-khang-ma-thuat.webp',
+    './assets/cards/card-068-aura-farming.webp',
+    './assets/cards/card-069-ne-tranh.webp',
+    './assets/cards/card-070-ban-dong-hanh.webp',
+    './assets/cards/card-071-tinh-thong-phep-thuat.webp',
+    './assets/cards/card-072-y-chi-sat-da.webp',
+    './assets/cards/card-073-hieu-trieu-chien-tran.webp',
+    './assets/cards/card-074-loi-moi-thuan-phuc.webp',
+    './assets/cards/card-075-bat-kha-xam-pham.webp',
+    './assets/cards/card-020-yem-phep-lua.webp', './assets/cards/card-021-yem-phep-bang.webp', './assets/cards/card-022-yem-phep-dien.webp',
+    './assets/cards/card-023-yem-phep-anh-sang.webp', './assets/cards/card-024-yem-phep-bong-toi.webp',
+    './assets/cards/card-040-chan-dong.webp', './assets/cards/card-041-hap-huyet.webp',
+    './assets/cards/card-048-khang-phep-lua-giap.webp', './assets/cards/card-049-khang-phep-bang-giap.webp',
+    './assets/cards/card-050-khang-phep-dien-giap.webp', './assets/cards/card-051-khang-phep-anh-sang-giap.webp',
+    './assets/cards/card-052-khang-phep-bong-toi-giap.webp', './assets/cards/card-057-tai-tao.webp',
+    './assets/cards/card-060-khang-phep-lua-phu-kien.webp', './assets/cards/card-061-khang-phep-bang-phu-kien.webp',
+    './assets/cards/card-062-khang-phep-dien-phu-kien.webp', './assets/cards/card-063-khang-phep-anh-sang-phu-kien.webp',
+    './assets/cards/card-064-khang-phep-bong-toi-phu-kien.webp',
   ], { eager: true, query: '?url', import: 'default' });
   const glyphs = { fire: '♨', ice: '❄', electric: 'ϟ', light: '✦', dark: '☾', shockwave: '◉', lifesteal: '♥', regeneration: '✚', magic_resistance: '◇' };
   const techniqueGlyphs = { core: '♟', weapon: '⚔', armor: '▣', accessory: '◇' };
@@ -577,6 +694,21 @@ function initCardLibrary(): () => void {
     reviseDraft();
   }
 
+  const thumbnailSources = new WeakMap<HTMLImageElement, string>();
+  const thumbnailObserver = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(entries => {
+    let priority = true;
+    for (const entry of entries) {
+      const image = entry.target as HTMLImageElement;
+      const url = thumbnailSources.get(image);
+      if (!entry.isIntersecting || !image.isConnected || !url) continue;
+      thumbnailObserver?.unobserve(image);
+      thumbnailSources.delete(image);
+      if (priority) image.fetchPriority = 'high';
+      priority = false;
+      image.src = url;
+    }
+  });
+
   function artOf(card: Entry, art: HTMLElement, caption: HTMLElement, isDetail: boolean): void {
     const definition = card.definition;
     const motif = 'element' in definition ? definition.element : card.kind;
@@ -590,7 +722,7 @@ function initCardLibrary(): () => void {
       icon.setAttribute('aria-hidden', 'true');
       icon.textContent = card.kind === 'technique' ? techniqueGlyphs[card.equipment.kind] : glyphs[motif as keyof typeof glyphs];
       art.replaceChildren(icon);
-      caption.textContent = missing ? 'Icon dự phòng · Ảnh V2 chưa khả dụng' : 'Icon dự phòng';
+      caption.textContent = missing ? 'Icon dự phòng · Ảnh chưa khả dụng' : 'Icon dự phòng';
     };
     const url = record && artFiles[record.path];
     if (!url) { fallback(Boolean(record)); return; }
@@ -600,9 +732,15 @@ function initCardLibrary(): () => void {
     image.decoding = 'async';
     image.addEventListener('error', () => fallback(true), { once: true });
     art.dataset.art = 'illustration';
-    caption.textContent = 'Minh họa AI tạm';
+    caption.textContent = 'Minh họa AI · Đã duyệt';
     art.replaceChildren(image);
-    image.src = url;
+    if (!isDetail && thumbnailObserver) {
+      thumbnailSources.set(image, url);
+      thumbnailObserver.observe(image);
+    } else {
+      if (isDetail) image.fetchPriority = 'high';
+      image.src = url;
+    }
   }
 
   function showDetail(card: Entry, button: HTMLButtonElement): void {
@@ -669,6 +807,7 @@ function initCardLibrary(): () => void {
       && (!compatible.checked || fits(card)) && fold(cardName(card.definition)).includes(query));
     element('card-library-empty').hidden = visible.length > 0;
     const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.cardStt : undefined;
+    thumbnailObserver?.disconnect();
     list.replaceChildren(...visible.map(card => {
       const row = document.createElement('li');
       const button = document.createElement('button');
@@ -1040,7 +1179,14 @@ let previousUi = '';
 
 function updateUi(): void {
   const stage = stages.findIndex(mode => mode === battle.mode);
+  const training = battle.mode === 'training';
   if (battle.phase !== 'won') clearedThisMatch = false;
+  else if (training && !trainingComplete) {
+    trainingComplete = true;
+    try { localStorage.setItem(trainingKey, '1'); }
+    catch { /* The current session still retains progress. */ }
+    updateProgress();
+  }
   else if (stage === completedStages) {
     clearedThisMatch = true;
     completedStages++;
@@ -1083,14 +1229,19 @@ function updateUi(): void {
     button.setAttribute('aria-pressed', String(stage === battle.mode));
   }
   const matchup = solo ? 'Solo dùng cùng năm slot đã áp dụng cho hai phe. Mỗi bên tự chọn lúc triệu hồi.'
+    : training ? 'Bot dùng năm quân preset và ra quân theo thứ tự cố định.'
     : 'Mỗi ải PvE có năm slot Bot riêng. Đội hình được chọn khi bắt đầu trận.';
   if (modeLoadout.textContent !== matchup) modeLoadout.textContent = matchup;
   const opponent = solo ? 'Đối thủ cùng luật triệu hồi' : `Đội hình Bot · ${BATTLE_MODES[battle.mode].name}`;
   if (botTitle.textContent !== opponent) botTitle.textContent = opponent;
   const roster = battle.challengeRoster;
   element('bot-roster-info').textContent = roster ? `Seed ${roster.seed} · Đội hình ${roster.variant + 1}/4 · Chơi lại giữ nguyên.`
-    : solo ? 'Solo Mirror · Bot dùng năm build Player đã áp dụng.' : 'Đội hình mẫu R4 · Bắt đầu để chọn đội hình cho trận.';
-  element('replay-hint').hidden = solo;
+    : solo ? 'Solo Mirror · Bot dùng năm build Player đã áp dụng.' : training ? 'Đội hình tập trận cố định.'
+    : 'Đội hình mẫu R4 · Bắt đầu để chọn đội hình cho trận.';
+  element('replay-hint').hidden = solo || training;
+  const trainingHint = element('training-hint');
+  trainingHint.hidden = !training || battle.phase === 'won' || battle.phase === 'lost';
+  if (training) trainingHint.textContent = `Bot thử mua quân mỗi ${TRAINING_BOT_DECISION_SECONDS.toLocaleString('vi-VN')} giây. Thử đưa Khiên giữ tuyến rồi gọi Giáo hỗ trợ.`;
   element('battle-preview').hidden = battle.phase !== 'ready';
   const customCount = customs.filter(Boolean).length;
   element('battle-mode-title').textContent = modeNames[battle.mode];
@@ -1177,6 +1328,7 @@ function updateUi(): void {
     phaseLabel += !clearedThisMatch ? ' · Ải này đã hoàn thành.'
       : stage + 1 === stages.length ? ' · Đã hoàn thành cả ba ải.' : ` · Đã mở Ải ${stage + 2}.`;
   }
+  if (battle.phase === 'won' && training) phaseLabel += ' · Đã hoàn thành Tập trận.';
   if (status.textContent !== phaseLabel) status.textContent = phaseLabel;
   status.dataset.phase = battle.phase;
   status.dataset.mode = battle.mode;
@@ -1191,7 +1343,7 @@ modeSelect.addEventListener('change', () => changeMatch(modeSelect.value));
 function startMatch(): void {
   if (battle.phase === 'ready' && selected.length !== 5) return;
   if (battle.phase === 'ready') battleSkins = isPlayer() || swappedSkins ? [...playerSkins()] : undefined;
-  const seed = battle.phase === 'ready' && battle.mode !== 'solo' ? crypto.getRandomValues(new Uint32Array(1))[0] : undefined;
+  const seed = battle.phase === 'ready' && battle.mode !== 'solo' && battle.mode !== 'training' ? crypto.getRandomValues(new Uint32Array(1))[0] : undefined;
   battle.start(seed); updateUi();
   useAppliedBuilds = false;
   showTab('battle', true, true);

@@ -25,6 +25,7 @@ export const DEMO = Object.freeze({
 });
 
 export const TEMP_R1C = Object.freeze({ botDecisionSeconds: 0.75 });
+export const TRAINING_BOT_DECISION_SECONDS = 4.5;
 export const TEMP_R2BAL1 = Object.freeze({ shieldReductionPercent: 15, brokenShieldSpeedBonus: 8 });
 // 30 = Spear range 58 - melee range 28: support can still reach a stopped frontline.
 export const TEMP_R1D = Object.freeze({ supportOffset: 30, nearbyMelee: 96, retreatSpeed: 48, kiteDistance: 52,
@@ -48,16 +49,20 @@ const COMMANDER_BANK_SECONDS = 5;
 
 export const BATTLE_MODES = Object.freeze({
   solo: { name: 'Solo vs Bot', description: 'Đấu một trận với Bot tiêu chuẩn.' },
+  training: { name: 'Ải 0 · Tập trận', description: 'Bot ra quân theo thứ tự cố định. Hai bên dùng cùng luật Vàng, hồi chiêu và chiến đấu.' },
   raid: { name: 'Ải 1 · Đột Kích · KHÓ', description: 'Bot dùng quân nhanh, hiệu quả theo Vàng để ép tuyến từ sớm.' },
   line: { name: 'Ải 2 · Phòng Tuyến · KHÓ', description: 'Bot dựng tiền tuyến, đưa hỗ trợ theo sau rồi phản công.' },
   command: { name: 'Ải 3 · Chỉ Huy · KHÓ+', description: 'Bot đổi quân để phá cụm, hạ mục tiêu bền hoặc ứng cứu căn cứ.' },
 } as const);
 export type BattleMode = keyof typeof BATTLE_MODES;
-type Challenge = Exclude<BattleMode, 'solo'>;
+type Challenge = Exclude<BattleMode, 'solo' | 'training'>;
 
 type BotSlot = Readonly<{ kind: UnitKind; custom?: CompiledUnitProfile }>;
 type BotLoadout = readonly [BotSlot, BotSlot, BotSlot, BotSlot, BotSlot];
 const preset = (kind: UnitKind): BotSlot => Object.freeze({ kind });
+const TRAINING_LOADOUT = Object.freeze([
+  preset('sword'), preset('spear'), preset('axe'), preset('shield'), preset('gladiator'),
+] as const);
 function recruit(mainHand: string, appearanceId: AppearanceId, armor: string, accessory: string, shield = false, cardSockets?: CardSockets): BotSlot {
   const custom = compileBuild({
     coreId: TEMP_R2A_CORE.id, appearanceId,
@@ -455,7 +460,9 @@ export class Battle {
 
   private validSlot(slot: number): boolean { return Number.isInteger(slot) && slot >= 0 && slot < 5; }
 
-  private botLoadout(mode: Challenge): BotLoadout { return this.#challengeRoster?.slots ?? BOT_LOADOUTS[mode]; }
+  private botLoadout(mode: Exclude<BattleMode, 'solo'>): BotLoadout {
+    return mode === 'training' ? TRAINING_LOADOUT : this.#challengeRoster?.slots ?? BOT_LOADOUTS[mode];
+  }
 
   private selectChallengeRoster(mode: Challenge, seed: number): ChallengeRoster {
     const select = (variant: number): BotLoadout => {
@@ -568,7 +575,7 @@ export class Battle {
   get cardEffects() { return this.#cardEffects; }
 
   start(pveSeed?: number): void {
-    if (this.#mode !== 'solo' && this.phase === 'ready' && pveSeed !== undefined) {
+    if (this.#mode !== 'solo' && this.#mode !== 'training' && this.phase === 'ready' && pveSeed !== undefined) {
       if (!Number.isInteger(pveSeed) || pveSeed < 0 || pveSeed > 0xffffffff) throw new RangeError('Expected a 32-bit unsigned PvE seed');
       this.#challengeRoster = this.selectChallengeRoster(this.#mode, pveSeed);
     }
@@ -590,7 +597,7 @@ export class Battle {
       .some(card => findSupportCard(card.id)?.kind === 'technique'));
     this.#goldLimit = Math.max(DEMO.maxGold, ...this.loadout.flatMap((_, slot) =>
       [this.getSideSlotProfile('friendly', slot).cost, this.getSideSlotProfile('enemy', slot).cost]));
-    this.botDecisionIn = TEMP_R1C.botDecisionSeconds;
+    this.botDecisionIn = this.botDecisionSeconds;
     this.botChoice = undefined;
     this.#commanderBankDeadline = undefined;
     this.event = this.#mode === 'solo' ? 'Solo vs Bot — mỗi bên có Vàng và năm CD riêng.'
@@ -1015,7 +1022,7 @@ export class Battle {
     // Like Player input between frames, a paid Bot summon starts acting next step.
     this.botDecisionIn -= dt;
     if (this.phase === 'running' && this.botDecisionIn <= EPSILON) {
-      this.botDecisionIn += TEMP_R1C.botDecisionSeconds;
+      this.botDecisionIn += this.botDecisionSeconds;
       const choice = this.chooseBotSlot();
       if (choice && this.summon('enemy', choice.slot)) this.botChoice = { ...choice, at: this.elapsed };
     }
@@ -1196,7 +1203,15 @@ export class Battle {
       Math.max(0, distance - (stats?.range ?? unit.attackRange)), Math.max(0, supportSpace));
   }
 
+  private get botDecisionSeconds(): number {
+    return this.#mode === 'training' ? TRAINING_BOT_DECISION_SECONDS : TEMP_R1C.botDecisionSeconds;
+  }
+
   private chooseBotSlot(): { slot: number; reason: string } | undefined {
+    if (this.#mode === 'training') {
+      const slot = ((this.botChoice?.slot ?? -1) + 1) % TRAINING_LOADOUT.length;
+      return this.canSummon('enemy', slot) ? { slot, reason: 'Ra quân theo thứ tự tập trận' } : undefined;
+    }
     const own = this.units.filter(unit => unit.side === 'enemy' && unit.hp > 0);
     const foes = this.units.filter(unit => unit.side === 'friendly' && unit.hp > 0);
     if (this.#mode !== 'solo') return this.chooseChallengeSlot(this.#mode, own, foes);

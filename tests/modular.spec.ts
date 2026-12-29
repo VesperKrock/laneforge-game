@@ -4081,13 +4081,13 @@ test.describe('R3G live elemental cues', () => {
   });
 });
 
-test.describe('Visual Card Library V2', () => {
+test.describe('ART72 Card Library', () => {
   test.use({ hasTouch: true });
-  for (const mobile of [false, true]) test((mobile ? 'mobile' : 'desktop') + ' browses all 18 illustrated cards without touching the draft', async ({ page }, info) => {
+  for (const mobile of [false, true]) test((mobile ? 'mobile' : 'desktop') + ' browses all 72 illustrated cards without touching the draft', async ({ page }, info) => {
     const errors = observe(page);
     const artRequests: string[] = [];
     page.on('request', req => {
-      if (req.resourceType() === 'image' && /\/card-0\d\d-[^/]+\.png$/.test(new URL(req.url()).pathname)) artRequests.push(req.url());
+      if (req.resourceType() === 'image' && /\/card-0\d\d-[^/]+\.webp$/.test(new URL(req.url()).pathname)) artRequests.push(req.url());
     });
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
     await gotoAnalysis(page);
@@ -4113,13 +4113,15 @@ test.describe('Visual Card Library V2', () => {
     await expect(dialog).toContainText('72 thẻ thử nghiệm · 0 thẻ chưa triển khai');
     await expect(picker.locator('option')).toHaveCount(73);
     const tiles = dialog.locator('[data-card-stt]');
-    const ids = [20, 21, 22, 23, 24, 40, 41, 48, 49, 50, 51, 52, 57, 60, 61, 62, 63, 64];
+    const ids = SUPPORT_CARDS.map(card => card.definition.sourceStt).sort((a, b) => a - b);
     expect(await tiles.evaluateAll(nodes => nodes.map(node => +(node.getAttribute('data-card-stt') ?? 0))))
       .toEqual(SUPPORT_CARDS.map(card => card.definition.sourceStt).sort((a, b) => a - b));
     await expect(tiles.locator('strong')).toHaveCount(72);
-    await expect(tiles.locator('[data-art="fallback"]')).toHaveCount(54);
+    await expect(tiles.locator('[data-art="fallback"]')).toHaveCount(0);
     await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(ids.length);
     await expect(tiles.locator('img[loading="lazy"][alt=""]')).toHaveCount(ids.length);
+    await expect(tiles.first().locator('img')).toHaveAttribute('fetchpriority', 'high');
+    await expect(tiles.last().locator('img')).not.toHaveAttribute('src', /.+/);
     expect(await tiles.locator('strong').allTextContents()).toEqual([...SUPPORT_CARDS]
       .sort((a, b) => a.definition.sourceStt - b.definition.sourceStt)
       .map(({ definition }) => '#' + definition.sourceStt + ' ' + definition.name));
@@ -4128,6 +4130,13 @@ test.describe('Visual Card Library V2', () => {
     await expect.poll(() => scroll.evaluate(node => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true);
     await tiles.last().scrollIntoViewIfNeeded();
     await expect.poll(() => scroll.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    for (const id of ids) {
+      const tile = dialog.locator('[data-card-stt="' + id + '"]');
+      await tile.scrollIntoViewIfNeeded();
+      const image = tile.locator('img');
+      await expect(image).toHaveAttribute('src', new RegExp('/card-' + String(id).padStart(3, '0') + '-[^/]+\\.webp$'));
+      await expect.poll(() => image.evaluate((node: HTMLImageElement) => [node.naturalWidth, node.naturalHeight])).toEqual([448, 448]);
+    }
     await scroll.evaluate(node => { node.scrollTop = 0; });
     await dialog.screenshot({ path: info.outputPath(prefix + '-gallery.png') });
 
@@ -4139,9 +4148,11 @@ test.describe('Visual Card Library V2', () => {
       await expect(tiles).toHaveCount(count);
       await expect(tiles.locator('[data-category="' + position + '"]')).toHaveCount(count);
       if (position === 'accessory') {
-        await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(5);
-        await expect.poll(() => tiles.locator('img').evaluateAll(images =>
-          images.every(image => (image as HTMLImageElement).naturalWidth === 448))).toBe(true);
+        await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(count);
+        for (const tile of await tiles.all()) {
+          await tile.scrollIntoViewIfNeeded();
+          await expect.poll(() => tile.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(448);
+        }
         const illustrated = dialog.locator('[data-card-stt="64"]');
         await illustrated.scrollIntoViewIfNeeded();
         const browseTop = await scroll.evaluate(node => node.scrollTop);
@@ -4193,8 +4204,8 @@ test.describe('Visual Card Library V2', () => {
       await expect(image).toHaveAttribute('alt', alt ?? /.+/);
       await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalHeight)).toBe(448);
       expect(await image.evaluate((node: HTMLImageElement) => new URL(node.currentSrc).pathname))
-        .toMatch(new RegExp('^/laneforge-game/(?:src/assets/cards/|assets/)' + stem + '(?:-[A-Za-z0-9_-]+)?\\.png$'));
-      await expect(dialog.locator('#card-detail-art figcaption')).toHaveText('Minh họa AI tạm');
+        .toMatch(new RegExp('^/laneforge-game/(?:src/assets/cards/|assets/)' + stem + '(?:-[A-Za-z0-9_-]+)?\\.webp$'));
+      await expect(dialog.locator('#card-detail-art figcaption')).toHaveText('Minh họa AI · Đã duyệt');
       await expect(dialog.locator('#card-detail-source')).toHaveText(type + ' · Hạng nguồn ' + ([40, 41, 57].includes(stt) ? 'Cực Phẩm' : 'Siêu hiếm'));
       await expect(dialog.locator('#card-detail-gold')).toHaveText('+' + gold + ' Vàng');
       await expect(dialog.locator('#card-detail-cd')).toHaveText('+' + cd + 's');
@@ -4249,8 +4260,8 @@ test.describe('Visual Card Library V2', () => {
 
   test('uses the elemental icon when a mapped artwork cannot decode', async ({ page }, info) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.route(/\/card-060-khang-phep-lua-phu-kien(?:-[\w-]+)?\.png$/, route => route.fulfill({
-      status: 200, contentType: 'image/png', body: 'invalid image',
+    await page.route(/\/card-060-khang-phep-lua-phu-kien(?:-[\w-]+)?\.webp$/, route => route.fulfill({
+      status: 200, contentType: 'image/webp', body: 'invalid image',
     }));
     await gotoAnalysis(page);
     await page.locator('#workshop summary').click();
@@ -4258,7 +4269,7 @@ test.describe('Visual Card Library V2', () => {
     const tile = page.locator('[data-card-stt="60"]');
     await tile.scrollIntoViewIfNeeded();
     await expect(tile.locator('[data-art="fallback"][data-motif="fire"][data-category="accessory"]')).toBeVisible();
-    await expect(tile.locator('.card-art-status')).toContainText('Ảnh V2 chưa khả dụng');
+    await expect(tile.locator('.card-art-status')).toContainText('Ảnh chưa khả dụng');
     await expect(tile.locator('img')).toHaveCount(0);
     await tile.click();
     await expect(page.locator('#card-detail-art [data-art="fallback"][data-motif="fire"]')).toBeVisible();
@@ -4747,7 +4758,7 @@ test.describe('R4B browser', () => {
     const playerFirst = page.locator('#player-slots .slot').first();
     const activate = (id: string) => mobile ? page.locator(id).tap() : page.locator(id).press('Enter');
     await expect(mode).toHaveValue('solo');
-    await expect(mode.locator('option')).toHaveCount(4);
+    await expect(mode.locator('option')).toHaveCount(5);
     await expect(page.locator('#mode-loadout')).toContainText('Solo dùng cùng năm slot');
     await expect(botSlots).toHaveCount(5);
     for (const value of ['line', 'command', 'raid'] as const) {
@@ -4961,7 +4972,7 @@ test.describe('Batch 01 #67 browser', () => {
     const detail = page.getByRole('button', { name: 'Chi tiết #67 Kháng ma thuật' });
     await detail.click();
     const library = page.locator('#card-library');
-    await expect(library.locator('#card-detail-art [data-art="fallback"] .card-art-icon')).toHaveText('◇');
+    await expect(library.locator('#card-detail-art [data-art="illustration"] img')).toHaveAttribute('src', /\/card-067-khang-ma-thuat(?:-[\w-]+)?\.webp$/);
     await expect(library.locator('#card-detail-eligibility')).toContainText('Vital Charm, Swift Charm');
     await expect(library.locator('#card-detail-play-effect')).toContainText('25% thành 31,25%');
     await expect(library.locator('#card-detail-gold')).toHaveText('+4 Vàng');
@@ -5239,12 +5250,12 @@ test.describe('R3-18 Player and Dev views', () => {
       const browser = dev ? library : page.locator('#inline-cards');
       const tiles = browser.locator('[data-card-stt]');
       await expect(tiles).toHaveCount(72);
-      await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(18);
-      await expect(tiles.locator('img')).toHaveCount(18);
+      await expect(tiles.locator('[data-art="illustration"]')).toHaveCount(72);
+      await expect(tiles.locator('img')).toHaveCount(72);
       const category = browser.getByRole('combobox', { name: 'Trang bị' });
       await category.selectOption('accessory');
       await expect(tiles).toHaveCount(SUPPORT_CARDS.filter(card => card.equipment.kind === 'accessory').length);
-      await browser.locator('[data-card-stt="64"]').scrollIntoViewIfNeeded();
+      for (const tile of await tiles.all()) await tile.scrollIntoViewIfNeeded();
       await expect.poll(() => tiles.locator('img').evaluateAll(nodes =>
         nodes.every(node => (node as HTMLImageElement).naturalWidth === 448))).toBe(true);
       await page.locator(dev ? '.card-library-scroll' : '#inventory-scroll').evaluate(node => { node.scrollTop = 0; });
@@ -5417,7 +5428,7 @@ test('R3 Player preparation shows match cards, five distinct skins and the legac
   await expect(page.getByText('Mang năm loại từ kho sáu quân', { exact: true })).toBeHidden();
   await expect(mode).toBeHidden();
   await expect(page.locator('#start')).toBeHidden();
-  await expect(progress.getByRole('button')).toHaveCount(4);
+  await expect(progress.getByRole('button')).toHaveCount(5);
   const panel = page.locator('.match-controls');
   expect((await panel.boundingBox())?.width).toBe((await page.locator('.intro').boundingBox())?.width);
   await expect(count).toHaveText('5/5 vị trí');
@@ -5534,6 +5545,127 @@ test('R4C mobile fresh progress works when storage access is blocked', async ({ 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
+});
+
+test('R4E training spends normal gold, cycles presets and repeats the same opening on Replay', () => {
+  const battle = new Battle();
+  expect(battle.setMode('training')).toBe(true);
+  const play = (seed?: number) => {
+    battle.start(seed);
+    expect(battle.challengeRoster).toBeUndefined();
+    expect(battle.gold).toEqual({ friendly: 100, enemy: 100 });
+    expect(battle.cooldowns.enemy).toEqual([0, 0, 0, 0, 0]);
+    expect(battle.getSideSlotKind('enemy', 0)).toBe('sword');
+    expect(battle.setMode('raid')).toBe(false);
+    const purchases = [];
+    let previous;
+    for (let frame = 0; frame < 1100 && battle.phase === 'running'; frame++) {
+      const before = battle.gold.enemy;
+      battle.step(.025);
+      const current = battle.botChoice;
+      if (!current || current === previous) continue;
+      previous = current;
+      const profile = battle.getSideSlotProfile('enemy', current.slot);
+      expect(battle.gold.enemy).toBeCloseTo(Math.min(125, before + .125) - profile.cost, 9);
+      expect(battle.cooldowns.enemy[current.slot]).toBe(profile.cooldown);
+      expect(battle.units.at(-1)).toMatchObject({ hp: profile.hp, damage: profile.damage, speed: profile.speed, side: 'enemy' });
+      purchases.push([current.slot, +current.at.toFixed(3)]);
+    }
+    expect(battle.phase).toBe('lost');
+    return purchases;
+  };
+  const opening = play(14);
+  expect(opening).toEqual([[0, 4.5], [1, 9], [2, 13.5], [3, 18]]);
+  expect(play()).toEqual(opening);
+  battle.prepare();
+  expect(play(13)).toEqual(opening);
+});
+
+test.describe('R4E Tập trận', () => {
+  test.use({ hasTouch: true });
+
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
+    test(`${width}x${height} selects optional Training, pays a summon and resets with Replay`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height });
+      const errors = observe(page);
+      await page.goto('./');
+      const matches = page.locator('#play-stage-list');
+      const training = matches.locator('[data-stage="training"]');
+      const activate = (id: string) => width === 1440 ? page.locator(id).press('Enter') : page.locator(id).tap();
+      await expect(matches.locator('[data-stage="solo"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(training).toBeEnabled();
+      await expect(training).toContainText('Có thể bỏ qua');
+      await expect(matches.locator('[data-stage="raid"]')).toBeEnabled();
+      await expect(matches.locator('[data-stage="line"]')).toBeDisabled();
+      await expect(matches.locator('[data-stage="command"]')).toBeDisabled();
+      await activate('[data-stage="training"]');
+      await expect(training).toHaveAttribute('aria-pressed', 'true');
+      await page.locator('.intro').screenshot({ path: info.outputPath('training-selection.png') });
+      await activate('#tab-battle');
+      await expect(page.locator('#training-hint')).toContainText('4,5 giây');
+      await activate('#play-start');
+      await expect(page.locator('#battle-status')).toHaveAttribute('data-mode', 'training');
+      await expect(page.locator('#bot-roster-info')).toHaveText('Đội hình tập trận cố định.');
+      await activate('#summon-3');
+      await expect(page.locator('#summon-3')).toHaveAttribute('data-state', 'cooling');
+      await expect(page.locator('#bot-choice')).toContainText('Ra quân theo thứ tự tập trận', { timeout: 12000 });
+      await page.locator('#battle-panel').screenshot({ path: info.outputPath('training-opening.png') });
+      await activate('#play-replay');
+      await expect(page.locator('#player-hp')).toHaveText('240 / 240');
+      await expect(page.locator('#summon-3')).toHaveAttribute('data-state', 'ready');
+      await expect(page.locator('#bot-choice')).toContainText('chưa triệu hồi');
+      await activate('#play-prepare');
+      await activate('[data-stage="raid"]');
+      await expect(matches.locator('[data-stage="raid"]')).toHaveAttribute('aria-pressed', 'true');
+      await activate('#tab-battle');
+      await expect(page.locator('#training-hint')).toBeHidden();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test('persists a real Training clear without changing legacy stage progress', async ({ page }) => {
+    const errors = observe(page);
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.goto('./');
+    await page.evaluate(() => localStorage.setItem('laneforge.pve-progress', '{"version":1,"completed":1}'));
+    await page.reload();
+    const stage = page.locator('[data-stage="training"]');
+    const raid = page.locator('[data-stage="raid"]');
+    const line = page.locator('[data-stage="line"]');
+    const command = page.locator('[data-stage="command"]');
+    await expect(raid).toHaveAttribute('data-stage-state', 'completed');
+    await expect(line).toBeEnabled();
+    await expect(command).toBeDisabled();
+    await stage.click();
+    await page.locator('#tab-battle').click();
+    await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+    await page.locator('#play-start').click();
+    const status = page.locator('#battle-status');
+    const order = [2, 4, 0, 1, 3];
+    let i = 0;
+    await page.clock.runFor(3000);
+    for (let step = 0; step < 150 && await status.getAttribute('data-phase') === 'running'; step++) {
+      const paid = await page.locator('#player-slots .slot').nth(order[i % order.length]).evaluate((button: HTMLButtonElement) => {
+        if (button.disabled) return false;
+        button.click();
+        return true;
+      });
+      if (paid) i++;
+      await page.clock.runFor(500);
+    }
+    await expect(status).toHaveAttribute('data-phase', 'won');
+    await expect(page.locator('#enemy-hp')).toHaveText('0 / 240');
+    expect(await page.evaluate(() => [localStorage.getItem('laneforge.training-complete'), localStorage.getItem('laneforge.pve-progress')]))
+      .toEqual(['1', '{"version":1,"completed":1}']);
+    await page.clock.resume();
+    await page.reload();
+    await expect(stage).toHaveAttribute('data-stage-state', 'completed');
+    await expect(raid).toHaveAttribute('data-stage-state', 'completed');
+    await expect(line).toBeEnabled();
+    await expect(command).toBeDisabled();
+    expect(errors).toEqual([]);
+  });
 });
 
 test.describe('R4C preset sprites', () => {

@@ -382,6 +382,8 @@ body[data-ui-mode="player"] #view-prepare h2 { color:#f1e0be; font-size:1.15rem;
     radial-gradient(ellipse at center bottom,#ba8d54,#28414a 74%);
 }
 .mode-picture[data-mode="raid"] { background-color:#876744; background-blend-mode:soft-light; }
+.mode-picture[data-mode="training"] { background-color:#4a765b; background-blend-mode:soft-light; }
+#training-hint { margin:0 0 8px; color:#d9e5cf; font-size:.85rem; }
 .mode-picture[data-mode="line"] { background-color:#4a958b; background-blend-mode:soft-light; }
 .mode-picture[data-mode="command"] { background-color:#935c62; background-blend-mode:soft-light; }
 .mode-picture canvas { width:56px; height:auto; image-rendering:pixelated; }
@@ -421,7 +423,7 @@ body[data-ui-mode="player"] #view-prepare .deployment-heading { gap:8px; align-i
   body[data-ui-mode="player"] #view-prepare { grid-template-columns:minmax(0,.95fr) minmax(0,1.15fr); }
   #prepare-heading, .roster-actions { grid-column:1/-1; }
   body[data-ui-mode="player"] #view-prepare .armory { align-self:stretch; }
-  #play-stage-list { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  #play-stage-list { grid-template-columns:repeat(3,minmax(0,1fr)); }
   #play-stage-list .mode-picture { height:108px; align-items:center; }
   #play-stage-list .mode-picture canvas { width:68px; }
 }
