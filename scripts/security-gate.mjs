@@ -10,7 +10,7 @@ const publicFiles = [
   'docs/GAME_DESIGN.md', 'docs/UNITS.md', 'docs/SPELL_CARDS.md',
   'docs/DECISIONS.md', 'docs/ROADMAP.md', 'docs/R0B_REVIEW.md',
   'index.html', 'package.json', 'package-lock.json', 'tsconfig.json',
-  'vite.config.ts', 'playwright.config.ts', 'src/main.ts', 'src/style.css',
+  'vite.config.ts', 'playwright.config.ts', 'src/main.ts', 'src/style.css', 'src/CardGuide.ts', 'src/CardQuickView.ts',
   'src/game/Battle.ts', 'src/game/BattleScene.ts', 'src/game/CombatVFX.ts',
   'src/game/WeaponCatalog.ts', 'src/game/UnitBuild.ts',
   'src/game/WeaponVisual.ts', 'src/game/WorkshopScene.ts',

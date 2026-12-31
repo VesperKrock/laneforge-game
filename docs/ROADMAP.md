@@ -77,8 +77,8 @@ Mặc định vẫn là sáu preset R1D, chọn năm loại khác nhau làm đ�
 | R4A–R4A.2 — PUBLIC | Ba thử thách PvE KHÓ/KHÓ+, dùng cùng năm build Player/Bot | Phát hành tại `a5206de4bd1ac4dede54bbb55f0a7694f61f3de0` |
 | R4D — ACCEPTED | Nghiệm thu công bằng và đường thắng của ba ải PvE | Kế thừa 211/211 × 2 lượt trên cùng byte của mã chạy và test |
 | R4E — PUBLIC | Ải 0 Tập trận tùy chọn | Phát hành cùng ART72 tại `77b9335` |
-| R4F — OWNER REVIEW | Nâng Kho Vàng trong trận cho từng phe | Giá 40/60/80, thêm 50 trần mỗi cấp, chờ nghiệm thu chiến thuật |
-| R5 — PROPOSED | Mobile QA: touch, hiệu năng, Android/iOS | Kiểm thử thiết bị thật, pin, ổn định; QA trình duyệt mobile không đồng nghĩa đã có ứng dụng điện thoại |
+| R4F — PUBLIC · R4 PREVIEW COMPLETE | Nâng Kho Vàng trong trận cho từng phe | Phát hành Preview tại `c39e6e8`. TEMP 40/60/80 Vàng, +50 trần mỗi cấp. |
+| R5 — LOCAL REVIEW | Mobile QA, độ rõ giao tranh, hiệu năng, xem nhanh và tra tương thích đủ 72 thẻ. | Đối chiếu bốn viewport, benchmark trước/sau và hồi quy. REAL_DEVICE_QA — PENDING. |
 | R6 — PROPOSED | Nội dung, QA và phát hành thương mại | Phạm vi, tiêu chí phát hành và quy trình cửa hàng được Owner duyệt riêng |
 | Nhánh tương lai — OPEN | Xích, cung/nỏ, phép; projectile và tương tác đặc biệt | Duyệt cơ chế riêng trước khi chuyển từ catalogue sang gameplay |
 

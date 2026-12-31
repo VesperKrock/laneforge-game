@@ -168,8 +168,8 @@
         <div class="base-readouts"><span>CĂN CỨ PLAYER <strong id="player-hp">—</strong></span><span>CĂN CỨ BOT <strong id="enemy-hp">—</strong></span></div>
         <div id="battlefield" role="img" aria-label="Hai căn cứ ở hai đầu một đường ngang. Quân ta màu xanh, quân địch màu đỏ."></div>
         <nav id="camera-controls" aria-label="Góc nhìn chiến trường"><button type="button" data-view="follow" aria-pressed="true">Theo giao tranh</button><button type="button" data-view="friendly" aria-pressed="false">Căn cứ ta</button><button type="button" data-view="enemy" aria-pressed="false">Căn cứ Bot</button><button type="button" data-view="overview" aria-pressed="false">Toàn tuyến</button></nav>
-        <p class="battle-legend player-only">Quân ta màu xanh, Bot màu đỏ. Thanh lam là Khiên. ×N là số quân đang đứng sát nhau.</p>
-        <p class="battle-legend dev-only">TA xanh · BOT đỏ · ◇ hình học. ×N = nhóm quân sát nhau; thanh màu là tổng HP thân, thanh xanh lam là tổng HP Khiên. Hình quân vẫn có thể chồng nhau.</p>
+        <p class="battle-legend player-only">Ta xanh · Bot đỏ · Lam là Khiên · Vàng là HP ảo. ×N là số quân trong nhóm; dấu phía trên báo trạng thái đang có.</p>
+        <p class="battle-legend dev-only">Ta xanh · Bot đỏ · ◇ hình học. ×N là số quân trong nhóm. Thanh màu phe là tổng HP thân, lam là Khiên, vàng là HP ảo theo tỷ lệ HP thân tối đa.</p>
         <div class="battle-foot dev-only"><span id="battle-event">Bấm Bắt đầu để đấu với Bot.</span><span>Lính ta: <b id="allies">0</b> <span aria-hidden="true">·</span> Đòn trúng: <b id="hits">0</b></span></div>
       </section>
 
@@ -257,7 +257,7 @@
           <div class="card-library-tools">
             <label>Tìm thẻ<input id="card-library-search" type="search" placeholder="Tên hoặc STT"></label>
             <label>Trang bị<select id="card-library-category"><option value="">Tất cả</option><option value="core">Nhân vật lõi</option><option value="weapon">Vũ khí</option><option value="armor">Giáp</option><option value="accessory">Phụ kiện</option></select></label>
-            <label class="compatible-filter"><input id="compatible-cards" type="checkbox"> Chỉ thẻ phù hợp</label>
+            <label class="compatible-filter"><input id="compatible-cards" type="checkbox"> Chỉ hiện thẻ tương thích</label>
           </div>
           <p id="card-library-empty" role="status" hidden>Không tìm thấy thẻ phù hợp.</p>
           <ul id="card-library-list" aria-label="Các thẻ thử nghiệm"></ul>
@@ -273,6 +273,9 @@
               <p id="card-detail-play-effect" class="player-only"></p>
               <p id="card-detail-effect" class="dev-only"></p>
               <p id="card-detail-eligibility"></p>
+              <p id="card-detail-activation"></p>
+              <p id="card-detail-activation-note" hidden></p>
+              <p id="card-detail-interactions" hidden></p>
               <dl class="card-detail-cost">
                 <div><dt>Phụ phí Vàng</dt><dd id="card-detail-gold"></dd></div>
                 <div><dt>CD triệu hồi thêm</dt><dd id="card-detail-cd"></dd></div>

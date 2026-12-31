@@ -1,4 +1,6 @@
 import Phaser from 'phaser';
+import { addCardToSockets, cardActivation, cardEquipmentGuide, cardFit, cardInteraction, missingActivation } from './CardGuide';
+import { cardQuickButton, initCardQuickView } from './CardQuickView';
 import { Battle, BATTLE_MODES, DEMO, TRAINING_BOT_DECISION_SECONDS, UNIT_KINDS, TEMP_R1D_UNITS, TEMP_R2BAL1, TEMP_R4F } from './game/Battle';
 import type { Side, Unit, UnitKind } from './game/Battle';
 import { BattleScene } from './game/BattleScene';
@@ -31,9 +33,11 @@ modeSelect.add(soloOption);
 let activeTab: GameTab = 'prepare';
 const tabScroll: Record<GameTab, number> = { prepare: 0, workshop: 0, battle: 0 };
 const isPlayer = () => document.body.dataset.uiMode === 'player';
+const dismissCardQuickView = initCardQuickView();
 const fold = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
 
 function renderTabs(): void {
+  dismissCardQuickView();
   const player = document.body.dataset.uiMode === 'player';
   soloOption.text = player ? 'Solo Mirror' : BATTLE_MODES.solo.name;
   modeSelect.setAttribute('aria-describedby', player ? 'play-match-note' : 'mode-description mode-loadout pve-stage-1 pve-stage-2 pve-stage-3');
@@ -744,11 +748,11 @@ function initCardLibrary(): () => void {
   }
 
   function showDetail(card: Entry, button: HTMLButtonElement): void {
+    dismissCardQuickView();
     const { definition, equipment } = card;
     const title = element('card-detail-title');
     const draft = draftBuild();
     const profile = compileBuild(draft);
-    const weapon = BUILD_WEAPONS.find(item => item.id === draft.equipment.mainHand);
     const figure = element('card-detail-art');
     const art = document.createElement('div');
     art.className = 'card-art';
@@ -764,25 +768,26 @@ function initCardLibrary(): () => void {
       : definition.sourceStt === 57 ? 'TEMP_R3C · ' : '';
     element('card-detail-effect').textContent = legacy + card.description + regen;
     element('card-detail-play-effect').textContent = playEffect(card.description) + (regen ? ' Cộng vào nhịp hồi HP chung.' : '');
-    const requirement = card.kind === 'technique' && equipment.kind !== 'weapon'
-      ? equipment.kind === 'core' ? positionLabels.core : equipment.kind === 'armor' ? 'Có Giáp' : card.description.split(' · ')[1]
-      : card.kind === 'magic_resistance' ? TEMP_R2D_ACCESSORIES.filter(item =>
-      supportsCard(card, weapon, draft.equipment.armor, item.id)).map(item => item.name).join(', ')
-      : card.kind === 'enchant' ? `Vũ khí chính · ${card.equipment.ids.length} mẫu đã hỗ trợ`
-      : equipment.kind === 'weapon'
-      ? BUILD_WEAPONS.filter(item => supportsCard(card, item, undefined)).map(item =>
-        WEAPON_CATALOG.find(source => source.id === item.id)!.sourceName).join(', ')
-      : `Có ${definition.sourceType.toLocaleLowerCase('vi')} hợp lệ`;
-    element('card-detail-eligibility').textContent = `Điều kiện gắn · ${requirement}`;
+    element('card-detail-eligibility').textContent = `Điều kiện gắn · ${cardEquipmentGuide(card).text}`;
+    element('card-detail-activation').textContent = `Trong trận · ${cardActivation(card)}`;
+    const relation = cardInteraction(card);
+    const interactions = element('card-detail-interactions');
+    interactions.hidden = !relation;
+    interactions.textContent = relation ? `Tương tác · ${relation}` : '';
     element('card-detail-gold').textContent = `+${definition.extraCost} Vàng`;
     element('card-detail-cd').textContent = `+${definition.extraCooldown}s`;
-    const fits = supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory, draft.equipment.offHand.kind === 'shield');
+    const fit = cardFit(draft, card);
+    const fits = fit.valid;
+    const missing = fits ? missingActivation(card, fit.candidate) : '';
+    const activationNote = element('card-detail-activation-note');
+    activationNote.hidden = !missing;
+    activationNote.textContent = missing ? `Nháp nếu gắn · ${missing}` : '';
     const equipped = profileCards(profile).some(entry => entry.id === definition.id);
     const attachedHere = draftSockets[equipment.kind] ?? [];
     const replacing = attachedHere.length >= socketLimit(draftRarity[equipment.kind])
       ? findSupportCard(attachedHere.at(-1)) : undefined;
     element('card-detail-draft').textContent = `Nháp hiện tại · ${profile.cost} Vàng · ${profile.cooldown}s CD. ${equipped
-      ? 'Đã gắn thẻ này trong nháp.' : fits ? 'Trang bị phù hợp với thẻ này.' : card.incompatible}`;
+      ? 'Đã gắn thẻ này trong nháp.' : !fits ? fit.reason : replacing ? `Có thể gắn bằng cách thay ${cardName(replacing.definition)}.` : 'Có thể gắn vào ô trống.'}`;
     action.disabled = !fits || battle.phase !== 'ready';
     action.textContent = equipped ? 'Gỡ thẻ' : fits && replacing ? `Thay ${cardName(replacing.definition)}` : 'Gắn thẻ';
     action.onclick = () => {
@@ -799,17 +804,18 @@ function initCardLibrary(): () => void {
   }
 
   function renderList(): void {
+    dismissCardQuickView();
     const query = fold(search.value).replace(/^#\s*/, '');
     const draft = draftBuild();
-    const weapon = BUILD_WEAPONS.find(item => item.id === draft.equipment.mainHand);
-    const fits = (card: Entry) => supportsCard(card, weapon, draft.equipment.armor, draft.equipment.accessory, draft.equipment.offHand.kind === 'shield');
+    const fits = new Map(cards.map(card => [card.definition.id, cardFit(draft, card)]));
     const visible = cards.filter(card => (!category.value || card.equipment.kind === category.value)
-      && (!compatible.checked || fits(card)) && fold(cardName(card.definition)).includes(query));
+      && (!compatible.checked || fits.get(card.definition.id)!.valid) && fold(cardName(card.definition)).includes(query));
     element('card-library-empty').hidden = visible.length > 0;
     const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.cardStt : undefined;
     thumbnailObserver?.disconnect();
     list.replaceChildren(...visible.map(card => {
       const row = document.createElement('li');
+      row.dataset.cardQuick = card.definition.id;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'card-tile';
@@ -829,14 +835,27 @@ function initCardLibrary(): () => void {
       artStatus.className = 'card-art-status';
       const eligibility = document.createElement('small');
       const equipped = draftSockets[card.equipment.kind]?.includes(card.definition.id);
-      const valid = fits(card);
-      eligibility.className = 'card-eligibility player-only';
+      const fit = fits.get(card.definition.id)!;
+      const valid = fit.valid;
+      eligibility.className = 'card-eligibility';
       eligibility.dataset.fit = equipped ? 'equipped' : valid ? 'valid' : 'invalid';
-      eligibility.textContent = equipped ? 'Đã gắn' : valid ? 'Có thể gắn' : `Không phù hợp · ${card.incompatible}`;
+      eligibility.textContent = equipped ? 'Đã gắn' : valid ? 'Có thể gắn' : `Không phù hợp · ${fit.reason}`;
       artOf(card, art, artStatus, false);
-      copy.append(name, source, eligibility, artStatus);
+      copy.append(name, source, eligibility);
+      const missing = valid ? missingActivation(card, fit.candidate) : '';
+      if (missing) {
+        const note = document.createElement('small');
+        note.className = 'card-activation-preview';
+        note.textContent = `Kích hoạt nếu gắn · ${missing}`;
+        copy.append(note);
+      }
+      copy.append(artStatus);
       button.append(art, copy);
       row.append(button);
+      const controls = document.createElement('div');
+      controls.className = 'card-tile-actions';
+      controls.append(cardQuickButton(card));
+      row.append(controls);
       if (isPlayer()) {
         button.disabled = !valid;
         button.setAttribute('aria-pressed', String(Boolean(equipped)));
@@ -853,7 +872,7 @@ function initCardLibrary(): () => void {
         info.setAttribute('aria-label', `Chi tiết ${cardName(card.definition)}`);
         info.setAttribute('aria-haspopup', 'dialog');
         info.addEventListener('click', () => showDetail(card, info));
-        row.append(info);
+        controls.append(info);
       } else button.addEventListener('click', () => showDetail(card, button));
       return row;
     }));
@@ -887,6 +906,7 @@ function initCardLibrary(): () => void {
 }
 
 function renderSockets(): void {
+  dismissCardQuickView();
   const rows = CARD_POSITIONS.filter(position => (position === 'core' || positionControls[position]?.value) && cardOptions
     .some(({ card, option }) => card.equipment.kind === position && !option.disabled));
   socketList.hidden = rows.length === 0;
@@ -899,9 +919,13 @@ function renderSockets(): void {
     const chips = document.createElement('div');
     chips.className = 'socket-chips';
     for (const id of ids) {
+      const card = findSupportCard(id)!;
+      const chip = document.createElement('span');
+      chip.className = 'socket-chip';
+      chip.dataset.cardQuick = id;
       const remove = document.createElement('button');
       remove.type = 'button';
-      const name = cardName(findSupportCard(id)!.definition);
+      const name = cardName(card.definition);
       remove.setAttribute('aria-label', `Gỡ ${name}`);
       const mark = document.createElement('span');
       mark.setAttribute('aria-hidden', 'true');
@@ -917,7 +941,8 @@ function renderSockets(): void {
           inventoryButtons.at(-1)?.focus();
         } else customSupportCard.focus();
       });
-      chips.append(remove);
+      chip.append(remove, cardQuickButton(card));
+      chips.append(chip);
     }
     const rarity = document.createElement('select');
     rarity.setAttribute('aria-label', `Hạng vật phẩm · ${positionLabels[position]}`);
@@ -1068,11 +1093,7 @@ for (const control of [customWeapon, customOffhand, customArmor, customAccessory
 });
 function attachDraftCard(card: (typeof SUPPORT_CARDS)[number]): void {
   const position = card.equipment.kind;
-  const id = card.definition.id;
-  const ids = draftSockets[position] ?? [];
-  if (ids.includes(id)) return;
-  const room = socketLimit(draftRarity[position]);
-  draftSockets[position] = ids.length < room ? [...ids, id] : [...ids.slice(0, -1), id];
+  draftSockets[position] = [...addCardToSockets(draftBuild(), card)[position]!];
 }
 customSupportCard.addEventListener('change', () => {
   if (battle.phase !== 'ready') return;

@@ -20,6 +20,8 @@ const SPELL_ORDER: readonly Element[] = ['fire', 'ice', 'electric', 'light', 'da
 const SPELL_COLORS = { fire: WARM, ice: FROST, electric: ELECTRIC, light: GOLD, dark: CURSE };
 const HEAL_COLORS = { 'light-heal': 0xffefab, 'immediate-heal': 0xc2ffe4, regeneration: 0x91e4c2, lifesteal: 0xd9edba };
 const auraColors = new WeakMap<readonly number[], number>();
+export const HUD_STATUSES = ['freeze', 'burn', 'poison', 'hidden', 'stun', 'paralysis', 'root', 'curse', 'ward'] as const;
+type HudStatus = typeof HUD_STATUSES[number] | 'more';
 
 export type GhostPose = Readonly<{ texture: string; x: number; y: number; scaleX: number; scaleY: number }>;
 type G = Phaser.GameObjects.Graphics;
@@ -245,6 +247,33 @@ export class CombatVFX {
   needsPose(id: number) { return this.tracks.get(id)?.status.dashing ?? false; }
   rememberPose(id: number, pose: GhostPose) { this.tracks.get(id)!.pose = pose; }
   has(id: number) { return this.tracks.has(id); }
+
+  hudStatusMask(id: number) {
+    const status = this.tracks.get(id)?.status;
+    return status ? HUD_STATUSES.reduce((mask, key, index) => status[key] ? mask | 1 << index : mask, 0) : 0;
+  }
+
+  hudGlyph(g: G, kind: HudStatus, x: number, y: number, pixel: number) {
+    const colors = { freeze: SILVER, burn: WARM, poison: TOXIN, hidden: VIOLET, stun: GOLD,
+      paralysis: ELECTRIC, root: ROOT, curse: CURSE, ward: WARD, more: 0xb7c7c4 };
+    g.fillStyle(0x14282d).fillRoundedRect(x - 6 * pixel, y - 6 * pixel, 12 * pixel, 12 * pixel, 2 * pixel);
+    g.lineStyle(1.35 * pixel, colors[kind]);
+    g.fillStyle(colors[kind]);
+    const line = (a: number, b: number, c: number, d: number) => g.lineBetween(x + a * pixel, y + b * pixel, x + c * pixel, y + d * pixel);
+    switch (kind) {
+      case 'freeze': line(-4, 0, 4, 0); line(-2, -3.5, 2, 3.5); line(-2, 3.5, 2, -3.5); break;
+      case 'burn': flame(g, x, y + 1.2 * pixel, .62 * pixel, 1.3, 1); break;
+      case 'poison': g.strokeCircle(x, y, 3.1 * pixel).fillCircle(x - pixel, y - pixel, .8 * pixel); break;
+      case 'hidden':
+        g.fillCircle(x, y, 3.6 * pixel).fillStyle(0x14282d).fillCircle(x + 1.8 * pixel, y - 1.6 * pixel, 2.9 * pixel); break;
+      case 'stun': line(0, -4, 0, 4); line(-4, 0, 4, 0); lozenge(g, x, y, 2.2 * pixel, GOLD, 1); break;
+      case 'paralysis': line(1, -4, -2, 0); line(-2, 0, 2, 0); line(2, 0, -1, 4); break;
+      case 'root': line(0, -4, 0, 3); line(-4, 0, 0, 3); line(0, 3, 4, 0); break;
+      case 'curse': line(-4, -2, 0, 3); line(0, 3, 4, -2); line(-2, -3, 0, 0); line(0, 0, 2, -3); break;
+      case 'ward': lozenge(g, x, y, 3 * pixel, WARD, 1); break;
+      case 'more': line(-3, 0, 3, 0); line(0, -3, 0, 3); break;
+    }
+  }
 
   feet(g: G, unit: Readonly<Unit>, y: number) {
     const track = this.tracks.get(unit.id);

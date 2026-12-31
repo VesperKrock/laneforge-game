@@ -6,7 +6,7 @@ import { hasWeaponVisual, preloadWeaponVisuals, registerVisualFrames, WeaponRig,
 import type { ElementalTint, VisualGrip } from './WeaponVisual';
 import { ELEMENT_LABEL } from './UnitBuild';
 import { droppedWeapon } from './Full72Combat';
-import { CombatVFX } from './CombatVFX';
+import { CombatVFX, HUD_STATUSES } from './CombatVFX';
 
 const DRAW_Y = { sword: 0, axe: -6, shield: 6, gladiator: -12, spear: -18, hammer: 12 } as const;
 const PRESET_VISUALS = {
@@ -20,6 +20,8 @@ const PRESET_VISUALS = {
 const hasRig = (unit: Unit): boolean => !unit.profile || hasWeaponVisual(unit.profile.weaponId);
 type ScreenRect = { x: number; y: number; width: number; height: number };
 const MAX_VISIBLE_CARD_CUES = 6;
+const DENSE_CARD_CUES = 3;
+const HUD_GLYPH_WIDTH = 14;
 const ELEMENT_CUE = {
   fire: { text: '#ffc190', line: 0xffa562 },
   ice: { text: '#a7eaff', line: 0x8ddbff },
@@ -62,6 +64,26 @@ function cueStyle(effect: CardEffect): { label: string; color: string } {
   return { label: effect.kind === 'lifesteal' ? `♥ Hấp huyết +${effect.amount} HP` : `✦ Tái tạo +${effect.amount} HP`, color: '#b6f7df' };
 }
 
+function crowdCueLabel(effect: CardEffect, original: string) {
+  if (effect.kind === 'elemental-hit') return `${ELEMENT_LABEL[effect.element]} −${effect.amount}`;
+  if (effect.kind === 'burn') return `Lửa −${effect.amount}`;
+  if (effect.kind === 'freeze') return 'Đóng băng';
+  if (effect.kind === 'paralysis') return 'Tê liệt';
+  if (effect.kind === 'curse') return 'Nguyền rủa';
+  if (effect.kind === 'shockwave') return `Chấn động ×${effect.secondaryCount}`;
+  if (effect.kind === 'regeneration' || effect.kind === 'light-heal' || effect.kind === 'lifesteal' || effect.kind === 'immediate-heal')
+    return `+${effect.amount} HP`;
+  if (effect.kind === 'resistance') return effect.prevented ? 'Chặn trạng thái' : `Kháng −${effect.amount}`;
+  return original;
+}
+
+function crowdCuePriority(effect: CardEffect) {
+  if (effect.kind === 'burn' || effect.kind === 'elemental-hit' || (effect.kind === 'technique' && effect.label.startsWith('Độc −'))) return 0;
+  if (effect.kind === 'freeze' || effect.kind === 'paralysis' || effect.kind === 'shockwave'
+    || (effect.kind === 'resistance' && effect.prevented) || (effect.kind === 'technique' && effect.label === 'Hồi sinh')) return 2;
+  return 1;
+}
+
 export class BattleScene extends Phaser.Scene {
   private readonly battle: Battle;
   private readonly onUpdate: () => void;
@@ -74,7 +96,7 @@ export class BattleScene extends Phaser.Scene {
   private readonly visualRigs = new Map<number, WeaponRig>();
   private readonly labelRows = new Map<number, number>();
   private readonly poseClocks = new Map<number, { time: number; sampledAt: number; pausedUntil: number }>();
-  private readonly cardCues = new Map<CardEffect, { text: Phaser.GameObjects.Text; until: number }>();
+  private readonly cardCues = new Map<CardEffect, { text: Phaser.GameObjects.Text; label: string; compactLabel: string; until: number }>();
   private seenEffects?: Battle['cardEffects'];
   private cueTime = 0;
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -236,7 +258,8 @@ export class BattleScene extends Phaser.Scene {
       }
       let label = this.unitLabels.get(unit.id);
       if (!label) {
-        label = this.add.text(0, 0, '', { fontFamily: 'system-ui, sans-serif', fontSize: '11px', fontStyle: 'bold', color: friendly ? '#9eefd6' : '#ffc0a9', backgroundColor: '#071115', padding: { left: 3, right: 3, top: 2, bottom: 2 } }).setOrigin(0.5, 0).setDepth(2);
+        label = this.add.text(0, 0, '', { fontFamily: 'system-ui, sans-serif', fontSize: '11px', fontStyle: 'bold',
+          color: friendly ? '#9eefd6' : '#ffc0a9', padding: { left: 3, right: 3, top: 2, bottom: 2 } }).setOrigin(0, 0).setDepth(2);
         this.unitLabels.set(unit.id, label);
       }
       label.setVisible(false);
@@ -275,26 +298,43 @@ export class BattleScene extends Phaser.Scene {
       const marks = new Set(group.map(u => u.profile?.mark ?? TEMP_R1D_UNITS[u.kind].mark));
       const fallback = group.some(unit => !hasRig(unit));
       const text = `${friendly ? 'TA' : 'BOT'}${marks.size === 1 ? '·' + [...marks][0] : ''}${group.length > 1 ? ' ×' + group.length : ''}${fallback ? ' ◇' : ''}`;
-      label.setText(text).setScale(1 / zoom).setColor(friendly ? '#9eefd6' : '#ffc0a9');
-      const half = label.width / 2, worldX = group.reduce((sum, u) => sum + u.x, 0) / group.length;
+      label.setText(text).setScale(1 / zoom);
+      const mask = group.reduce((bits, unit) => bits | this.vfx.hudStatusMask(unit.id), 0);
+      const statuses = HUD_STATUSES.filter((_, index) => mask & 1 << index);
+      const glyphs = statuses.length > 4 ? [...statuses.slice(0, 3), 'more' as const] : statuses;
+      const barWidth = Math.max(56, label.width + glyphs.length * HUD_GLYPH_WIDTH + 2);
+      const half = barWidth / 2, worldX = group.reduce((sum, u) => sum + u.x, 0) / group.length;
       const x = Phaser.Math.Clamp((worldX - left) * zoom, half + 4, width - half - 4);
       const free = (row: number) => !occupied.some(r => r.row === row && x + half + 5 > r.min && x - half - 5 < r.max);
       let row = this.labelRows.get(id) ?? (friendly ? 0 : 1);
       if (!free(row)) { row = 0; while (!free(row)) row++; }
       this.labelRows.set(id, row); occupied.push({ row, min: x - half, max: x + half });
-      const y = Phaser.Math.Clamp(this.scale.height - 280, 16, 100) + row * 31, lx = left + x / zoom, ly = top + y / zoom;
-      label.setPosition(lx, ly).setVisible(true);
+      const y = Phaser.Math.Clamp(this.scale.height - 280, 16, 100) + row * 34, lx = left + x / zoom, ly = top + y / zoom;
+      const origin = lx - half / zoom, pixel = 1 / zoom;
+      label.setPosition(origin, ly).setVisible(true);
       const hp = group.reduce((sum, u) => sum + u.hp, 0), maxHp = group.reduce((sum, u) => sum + u.maxHp, 0);
       const shieldHp = group.reduce((sum, u) => sum + (u.shieldHp ?? 0), 0), maxShield = group.reduce((sum, u) => sum + (u.profile?.shieldHp ?? 0), 0);
-      const barWidth = label.width, barY = ly + (label.height + 2) / zoom, g = this.hudDrawing;
-      g.lineStyle(1 / zoom, color, .25).lineBetween(lx, barY + 7 / zoom, worldX, 222 + DRAW_Y[leader.kind]);
-      g.fillStyle(0x071115).fillRect(lx - half / zoom, barY, barWidth / zoom, 4 / zoom);
-      g.fillStyle(color).fillRect(lx - half / zoom, barY, barWidth / zoom * hp / maxHp, 4 / zoom);
-      if (maxShield > 0) {
-        g.fillStyle(0x071115).fillRect(lx - half / zoom, barY + 5 / zoom, barWidth / zoom, 3 / zoom);
-        g.fillStyle(0x94cbee).fillRect(lx - half / zoom, barY + 5 / zoom, barWidth / zoom * shieldHp / maxShield, 3 / zoom);
+      const wardHp = group.reduce((sum, u) => sum + (u.r3?.temporaryHp ?? 0), 0);
+      const barY = ly + (label.height + 1) * pixel, g = this.hudDrawing;
+      g.lineStyle(pixel, color, .33).lineBetween(lx, barY + 13 * pixel, worldX, 222 + DRAW_Y[leader.kind]);
+      g.fillStyle(0x09161a, .96).fillRoundedRect(origin, ly, barWidth * pixel, (label.height + 14) * pixel, 3 * pixel);
+      for (const [index, glyph] of glyphs.entries()) {
+        this.vfx.hudGlyph(g, glyph, origin + (label.width + (index + .5) * HUD_GLYPH_WIDTH) * pixel, ly + label.height * .5 * pixel, pixel);
       }
-      readings.push({ id, side: leader.side, members: group.map(u => u.id), text, row, x: x - half, y, width: barWidth, height: label.height + 10, hp, maxHp, shieldHp, maxShield });
+      const barX = origin + 2 * pixel, inside = (barWidth - 4) * pixel;
+      g.fillStyle(0x344a4e).fillRect(barX, barY, inside, 5 * pixel);
+      g.fillStyle(color).fillRect(barX, barY, inside * hp / maxHp, 5 * pixel);
+      if (maxShield > 0) {
+        g.fillStyle(0x263b4c).fillRect(barX, barY + 6 * pixel, inside, 3 * pixel);
+        g.fillStyle(0x94cbee).fillRect(barX, barY + 6 * pixel, inside * shieldHp / maxShield, 3 * pixel);
+      }
+      if (wardHp > 0) {
+        const wardY = barY + (maxShield > 0 ? 10 : 6) * pixel;
+        g.fillStyle(0x53462f).fillRect(barX, wardY, inside, 2 * pixel);
+        g.fillStyle(0xf4cc77).fillRect(barX, wardY, Math.min(inside, Math.max(3 * pixel, inside * wardHp / maxHp)), 2 * pixel);
+      }
+      readings.push({ id, side: leader.side, members: group.map(u => u.id), text, row, x: x - half, y,
+        width: barWidth, height: label.height + 14, hp, maxHp, shieldHp, maxShield, wardHp, statuses, glyphs, glyphSize: 12 });
     }
     this.game.canvas.dataset.labels = JSON.stringify(readings);
     return readings;
@@ -307,6 +347,7 @@ export class BattleScene extends Phaser.Scene {
 
   private paintCardCues(occupied: ScreenRect[]): void {
     const batch = this.battle.cardEffects;
+    const dense = this.battle.units.length >= 12;
     if (batch !== this.seenEffects) {
       if (batch.round !== this.seenEffects?.round) {
         for (const effect of this.cardCues.keys()) this.removeCardCue(effect);
@@ -321,18 +362,22 @@ export class BattleScene extends Phaser.Scene {
           this.removeCardCue(this.cardCues.keys().next().value!);
         }
         const { label, color } = cueStyle(effect);
-        const text = this.add.text(0, 0, label, {
-          fontFamily: 'system-ui, sans-serif', fontSize: '14px', fontStyle: 'bold',
+        const compactLabel = crowdCueLabel(effect, label);
+        const text = this.add.text(0, 0, dense ? compactLabel : label, {
+          fontFamily: 'system-ui, sans-serif', fontSize: dense ? '12px' : '14px', fontStyle: 'bold',
           color,
           backgroundColor: '#09181d', padding: { left: 5, right: 5, top: 2, bottom: 2 },
         }).setOrigin(.5, 0).setDepth(3);
-        this.cardCues.set(effect, { text, until: this.cueTime + (effect.kind === 'shockwave' || effect.kind === 'thermal-shock' ? 850 : 1100) });
+        this.cardCues.set(effect, { text, label, compactLabel,
+          until: this.cueTime + (effect.kind === 'shockwave' || effect.kind === 'thermal-shock' ? 850 : 1100) });
       }
     }
     const { left, top, zoom } = this.viewport, { width, height } = this.scale;
     const readings = [];
+    const shown = new Set<number>();
+    const cues = dense ? [...this.cardCues].reverse().sort(([a], [b]) => crowdCuePriority(b) - crowdCuePriority(a)) : this.cardCues;
     this.cardDrawing?.clear();
-    for (const [effect, cue] of this.cardCues) {
+    for (const [effect, cue] of cues) {
       const positioned = 'x' in effect;
       const unit = positioned ? undefined : this.battle.units.find(u => u.id === effect.unitId && u.hp > 0);
       const leftMs = cue.until - this.cueTime;
@@ -341,28 +386,37 @@ export class BattleScene extends Phaser.Scene {
       const screenX = (anchorX - left) * zoom;
       cue.text.setVisible(false);
       if (screenX < 0 || screenX > width) continue;
+      const target = effect.kind === 'shockwave' ? effect.targetId : effect.unitId;
+      if (dense && (readings.length >= DENSE_CARD_CUES || shown.has(target))) continue;
+      const fontSize = dense ? '12px' : '14px';
+      if (cue.text.style.fontSize !== fontSize) cue.text.setFontSize(fontSize).setText(dense ? cue.compactLabel : cue.label);
       const alpha = this.reducedMotion.matches ? 1 : Math.min(1, leftMs / 220);
-      const g = this.cardDrawing ??= this.add.graphics().setDepth(1);
       const x = Phaser.Math.Clamp(screenX + (unit ? (effect.side === 'friendly' ? -23 : 23) : 0),
         cue.text.width / 2 + 4, width - cue.text.width / 2 - 4);
-      const rect = { x: x - cue.text.width / 2, y: 0, width: cue.text.width, height: cue.text.height + (unit ? 6 : 0) };
-      const baseline = Phaser.Math.Clamp((296 - top) * zoom, 4, height - rect.height - 4);
-      const row = [0, 27, -27, 54, -54].map(offset => baseline + offset).find(y =>
+      const rect = { x: x - cue.text.width / 2, y: 0, width: cue.text.width, height: cue.text.height + (unit && !dense ? 6 : 0) };
+      const floor = dense ? (299 - top) * zoom : 4;
+      const baseline = dense ? Math.max(4, floor) : Phaser.Math.Clamp((296 - top) * zoom, 4, height - rect.height - 4);
+      const rows = dense ? [baseline, baseline + 24, baseline + 48, 4] : [0, 27, -27, 54, -54].map(offset => baseline + offset);
+      const row = rows.find(y =>
         y >= 4 && y + rect.height <= height - 4 && occupied.every(other =>
           rect.x + rect.width + 4 <= other.x || other.x + other.width + 4 <= rect.x
           || y + rect.height + 3 <= other.y || other.y + other.height + 3 <= y));
       if (row === undefined) continue;
       rect.y = row;
       occupied.push(rect);
+      shown.add(target);
       const lx = left + x / zoom, ly = top + row / zoom;
       cue.text.setPosition(lx, ly).setScale(1 / zoom).setAlpha(alpha).setVisible(true);
-      const color = 'element' in effect ? ELEMENT_CUE[effect.element].line
-        : effect.kind === 'light-heal' ? ELEMENT_CUE.light.line : unit ? 0xa6f8d6 : 0xffda8a;
-      g.lineStyle(1 / zoom, color, .6 * alpha).lineBetween(lx, ly, anchorX, unit ? 268 + DRAW_Y[unit.kind] : 289);
-      if (unit) {
-        const barX = left + rect.x / zoom, barY = ly + cue.text.height / zoom;
-        g.fillStyle(0x09181d, alpha).fillRect(barX, barY, rect.width / zoom, 5 / zoom);
-        g.fillStyle(color, alpha).fillRect(barX, barY, rect.width / zoom * unit.hp / unit.maxHp, 3 / zoom);
+      if (!dense) {
+        const g = this.cardDrawing ??= this.add.graphics().setDepth(1);
+        const color = 'element' in effect ? ELEMENT_CUE[effect.element].line
+          : effect.kind === 'light-heal' ? ELEMENT_CUE.light.line : unit ? 0xa6f8d6 : 0xffda8a;
+        g.lineStyle(1 / zoom, color, .6 * alpha).lineBetween(lx, ly, anchorX, unit ? 268 + DRAW_Y[unit.kind] : 289);
+        if (unit) {
+          const barX = left + rect.x / zoom, barY = ly + cue.text.height / zoom;
+          g.fillStyle(0x09181d, alpha).fillRect(barX, barY, rect.width / zoom, 5 / zoom);
+          g.fillStyle(color, alpha).fillRect(barX, barY, rect.width / zoom * unit.hp / unit.maxHp, 3 / zoom);
+        }
       }
       readings.push({ ...effect, text: cue.text.text, ...rect });
     }

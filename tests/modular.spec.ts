@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { cardActivation, cardEquipmentGuide, cardFit, missingActivation, shortCardEffect } from '../src/CardGuide';
 import type { Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -5817,7 +5818,13 @@ test.describe('R4F Gold Storage', () => {
       }
       const box = await upgrade.boundingBox(), canvas = await page.locator('#battlefield canvas').boundingBox();
       expect(box?.height).toBeGreaterThanOrEqual(44);
-      expect(box!.y).toBeGreaterThanOrEqual(canvas!.y + canvas!.height);
+      if (width > height && width <= 900) {
+        expect(box!.x).toBeGreaterThanOrEqual(canvas!.x + canvas!.width);
+        expect(box!.y).toBeLessThan(canvas!.y + canvas!.height);
+        expect(box!.y + box!.height).toBeGreaterThan(canvas!.y);
+      } else {
+        expect(box!.y).toBeGreaterThanOrEqual(canvas!.y + canvas!.height);
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       expect(errors).toEqual([]);
     });
@@ -7012,4 +7019,216 @@ test.describe('R2A production workshop', () => {
     for (const side of ['player','bot']) expect(await page.locator(`#${side}-slots .slot`).evaluateAll(nodes => nodes.map(n => (n as HTMLElement).dataset.unitType))).toEqual(['custom:axe:30', ...DEFAULT_LOADOUT.slice(1)]);
     expect(errors).toEqual([]);
   });
+});
+
+test.describe('R5 Card Guide', () => {
+  test('all 72 entries have compiler-verified installation examples and validator-sourced results', () => {
+    const cards = [...SUPPORT_CARDS];
+    expect(cards).toHaveLength(72);
+    for (const card of cards) {
+      const rules = cardEquipmentGuide(card);
+      expect(shortCardEffect(card)).toBe(card.description.replace(/\bTEMP_R3[A-Z0-9_]* · /g, '')
+        .replace('stack thiêu đốt', 'lượt thiêu đốt').replace('Giày hoặc trang sức cho ', 'Cho '));
+      expect(cardActivation(card)).not.toBe('');
+      expect(validateBuild(rules.allowed).valid).toBe(true);
+      expect(profileCards(compileBuild(rules.allowed)).map(entry => entry.id)).toContain(card.definition.id);
+      if (rules.denied) {
+        expect(validateBuild(rules.denied).valid).toBe(false);
+        expect(cardFit(rules.denied, card).reason).not.toBe('');
+      }
+      for (const weapon of BUILD_WEAPONS) {
+        const build = { ...rules.allowed, equipment: { ...rules.allowed.equipment, mainHand: weapon.id } };
+        const actual = cardFit(build, card);
+        expect(actual.valid).toBe(validateBuild(build).valid);
+        if (!actual.valid) expect(actual.reason).not.toContain('trang bị đúng điều kiện');
+      }
+    }
+    const spell = findSupportCard('r3_19')!;
+    const near = cardFit(equipped('spellbook'), spell);
+    expect(near.valid).toBe(true);
+    expect(missingActivation(spell, near.candidate)).toContain('ít nhất hai hệ');
+    const armed = { ...near.candidate, equipment: { ...near.candidate.equipment, socketRarity: { weapon: 'Siêu hiếm' as const } },
+      cardSockets: { ...near.candidate.cardSockets, weapon: ['fire_enchant_20', 'ice_enchant_21'] as const } };
+    expect(validateBuild(armed).valid).toBe(true);
+    expect(missingActivation(spell, armed)).toContain('hệ thứ ba');
+  });
+
+  test('the library exposes all 72 quick descriptions without opening Details or leaving extra tooltips', async ({ page }) => {
+    await gotoAnalysis(page);
+    await page.locator('#workshop summary').click();
+    await page.locator('#open-card-library').click();
+    const dialog = page.locator('#card-library');
+    const tooltip = page.locator('#card-quick-view');
+    for (const card of [...SUPPORT_CARDS].sort((a, b) => a.definition.sourceStt - b.definition.sourceStt)) {
+      const quick = dialog.getByRole('button', { name: 'Xem nhanh #' + card.definition.sourceStt + ' ' + card.definition.name, exact: true });
+      await quick.click();
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip.locator('p')).toHaveText(shortCardEffect(card));
+      await expect(dialog.locator('#card-library-detail')).toBeHidden();
+      await expect(tooltip).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(tooltip).toBeHidden();
+      await expect(dialog).toBeVisible();
+    }
+  });
+
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
+    test(`${width}x${height} quick view, draft compatibility and input isolation`, async ({ browser, baseURL }, info) => {
+      const desktop = width >= 1000;
+      const context = await browser.newContext({ baseURL, viewport: { width, height }, hasTouch: !desktop, isMobile: !desktop, reducedMotion: 'reduce' });
+      try {
+        const page = await context.newPage();
+        const errors = observe(page);
+        await page.goto('./');
+        await page.locator('#go-workshop').click();
+        await page.locator('[data-inventory="cards"]').click();
+        const panel = page.locator('#inline-cards'), tooltip = page.locator('#card-quick-view');
+        const search = panel.getByRole('searchbox');
+        const tile = (n: number) => panel.locator(`[data-card-stt="${n}"]`);
+        const quick = (n: number) => tile(n).locator('..').locator('.card-quick-button');
+        const detail = (n: number) => tile(n).locator('..').locator('.card-info');
+        await search.fill('#3');
+        const initial = await page.locator('#draft-status').innerText();
+        if (desktop) {
+          await tile(3).hover();
+          await expect(tooltip).toBeVisible();
+          await page.mouse.move(1, 1);
+          await expect(tooltip).toBeHidden();
+          await search.focus();
+          await page.keyboard.press('Tab');
+          await page.keyboard.press('Tab');
+          await page.keyboard.press('Tab');
+          await expect(tile(3)).toBeFocused();
+          await expect(tooltip).toBeVisible();
+        } else {
+          await quick(3).tap();
+          await expect(tooltip).toBeVisible();
+        }
+        await expect(tooltip).toContainText('Giảm 90% tầm đánh, tối thiểu 18.');
+        expect(await tooltip.evaluate(node => {
+          const r = node.getBoundingClientRect();
+          return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+            && node.scrollHeight <= node.clientHeight + 1;
+        })).toBe(true);
+        await page.screenshot({ path: info.outputPath(`r5-${width}x${height}-quick.png`) });
+        await page.keyboard.press('Escape');
+        await expect(tooltip).toBeHidden();
+        await expect(page.locator('#draft-status')).toHaveText(initial);
+        await search.fill('#41');
+        await expect(tile(41)).toBeDisabled();
+        await expect(tile(41)).toContainText('không hỗ trợ thẻ này');
+        await panel.getByLabel('Chỉ hiện thẻ tương thích').check();
+        await expect(tile(41)).toHaveCount(0);
+        await panel.getByLabel('Chỉ hiện thẻ tương thích').uncheck();
+        await page.locator('[data-equipment="weapon"]').click();
+        await page.locator('#equipment-choices [data-choice="mace"]').click();
+        await page.locator('[data-inventory="cards"]').click();
+        await search.fill('#41');
+        await expect(tile(41)).toBeEnabled();
+        await tile(41).click();
+        const socket = page.locator('#card-sockets').getByRole('button', { name: /^Xem nhanh #41 / });
+        if (desktop) await socket.click();
+        else await socket.tap();
+        await expect(tooltip).toContainText('20% sát thương thực');
+        await expect(page.getByRole('button', { name: /^Gỡ #41 / })).toHaveCount(1);
+        await page.locator('#tab-prepare').click();
+        await expect(tooltip).toBeHidden();
+        await page.locator('#go-workshop').click();
+        await page.locator('[data-inventory="cards"]').click();
+        await search.fill('#19');
+        await expect(tile(19)).toContainText('Kích hoạt nếu gắn');
+        await detail(19).click();
+        const dialog = page.locator('#card-library');
+        await expect(dialog.locator('#card-detail-activation-note')).toContainText('ít nhất hai hệ');
+        await expect(dialog.locator('#card-detail-action')).toBeEnabled();
+        await expect(dialog.locator('#card-detail-interactions')).toContainText('#71');
+        await dialog.locator('#card-detail-activation-note').scrollIntoViewIfNeeded();
+        await page.screenshot({ path: info.outputPath(`r5-${width}x${height}-guide.png`) });
+        await expect(tooltip).toHaveCount(1);
+        expect(errors).toEqual([]);
+      } finally { await context.close(); }
+    });
+  }
+});
+
+test.describe('R5 Mobile and Combat Readability', () => {
+  test('HUD glyphs follow the living instance and clear on reset', () => {
+    const graphics = { setDepth() { return this; }, clear() {}, destroy() {} };
+    const fixture = { add: { graphics: () => graphics } } as unknown as ConstructorParameters<typeof CombatVFX>[0];
+    const vfx = new CombatVFX(fixture);
+    const unit = assassin();
+    const other = { ...assassin(), id: 1 };
+    unit.frozenUntil = .5;
+    unit.burn = [{ next: .4, until: 1, interval: 1, damage: 1 }];
+    unit.r3!.poison = [{ next: .4, ticks: 1, sourceId: other.id }];
+    const read = (round: number, time: number) => {
+      vfx.begin(round === 1 ? [unit, other] : [], { round, time, events: [] }, time, 0, DEMO.width, true, true, true);
+      return [vfx.hudStatusMask(unit.id), vfx.hudStatusMask(other.id)];
+    };
+    expect(read(1, 0)).toEqual([7, 0]);
+    expect(read(1, .5)).toEqual([6, 0]);
+    unit.hp = 0;
+    expect(read(1, .5)).toEqual([0, 0]);
+    expect(read(2, 0)).toEqual([0, 0]);
+    vfx.destroy();
+  });
+
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
+    test(`${width}x${height} keeps combat actions accessible and input isolated during resize`, async ({ browser, baseURL }, info) => {
+      const touch = width < 1000;
+      const context = await browser.newContext({ baseURL, viewport: { width, height }, hasTouch: touch, isMobile: touch });
+      try {
+        const page = await context.newPage(), errors = observe(page);
+        const activate = (selector: string) => touch ? page.locator(selector).tap() : page.locator(selector).press('Enter');
+        await page.goto('./');
+        await activate('#open-settings');
+        await expect(page.locator('#settings')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#open-settings')).toBeFocused();
+        await activate('[data-stage="training"]');
+        await activate('#tab-battle');
+        const upgrade = page.locator('#upgrade-storage'), summon = page.locator('#summon');
+        await expect(upgrade).toBeDisabled();
+        await expect(summon).toBeDisabled();
+        await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
+        await activate('#play-start');
+        await expect(page.locator('#battle-status')).toHaveAttribute('data-phase', 'running');
+        const canvas = page.locator('#battlefield canvas');
+        const board = page.locator('#battle-panel'), economy = page.locator('#battle-economy');
+        await board.scrollIntoViewIfNeeded();
+        if (touch && width > height) {
+          await expect(board).toBeInViewport({ ratio: .7 });
+          await expect(summon).toBeInViewport();
+          expect((await economy.boundingBox())!.x).toBeGreaterThan((await board.boundingBox())!.x);
+        }
+        for (const id of ['#summon', '#upgrade-storage', '[data-view="overview"]']) {
+          expect((await page.locator(id).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        }
+        await activate('[data-view="overview"]');
+        await expect(canvas).toHaveAttribute('data-camera-view', 'overview');
+        await expect(page.locator('#gold')).toHaveText('100');
+        await expect(canvas).toHaveAttribute('data-unit-count', '0');
+        await activate('#summon');
+        await expect(canvas).toHaveAttribute('data-unit-count', '1');
+        await expect(page.locator('#gold')).toHaveText('75');
+        await activate('#upgrade-storage');
+        await expect(page.locator('#gold')).toHaveText('35');
+        await expect(page.locator('#gold-limit')).toHaveText('175');
+        await board.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: info.outputPath(`r5-layout-${width}x${height}.png`) });
+        const canvasSize = () => canvas.evaluate(node => [node.getAttribute('width'), node.getAttribute('height')]);
+        const previous = await canvasSize();
+        await page.setViewportSize(touch ? { width: height, height: width } : { width: 1280, height: 768 });
+        await expect.poll(canvasSize).not.toEqual(previous);
+        await activate('#tab-workshop');
+        await activate('#tab-battle');
+        await expect(page.locator('#gold')).toHaveText('35');
+        await expect(canvas).toHaveAttribute('data-unit-count', '1');
+        await expect(canvas).toHaveAttribute('data-camera-view', 'overview');
+        await expect(page.locator('#gold-limit')).toHaveText('175');
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        expect(errors).toEqual([]);
+      } finally { await context.close(); }
+    });
+  }
 });
